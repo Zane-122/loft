@@ -122,6 +122,7 @@ CREATE INDEX IF NOT EXISTS idx_cal_events_time ON cal_events(start_at, end_at);
 `);
 // Columns added after v1.0: guarded so existing databases upgrade in place.
 const hasColumn = (table, col) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col);
+if (!hasColumn('messages', 'agent')) db.exec('ALTER TABLE messages ADD COLUMN agent TEXT');
 if (!hasColumn('messages', 'urgent')) db.exec('ALTER TABLE messages ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0');
 db.exec(`CREATE TABLE IF NOT EXISTS files (
   id INTEGER PRIMARY KEY,
@@ -264,7 +265,7 @@ function hydrateMessages(rows) {
     return {
       id: r.id, topic_id: r.topic_id, topic_name: r.topic_name, parent_id: r.parent_id,
       user: { id: r.user_id, name: r.user_name, color: r.user_color },
-      body: r.body, via_ai: !!r.via_ai, pinned: !!r.pinned, urgent: !!r.urgent,
+      body: r.body, via_ai: !!r.via_ai, agent: r.agent || null, pinned: !!r.pinned, urgent: !!r.urgent,
       created_at: r.created_at, edited_at: r.edited_at,
       reply_count: rep ? rep.c : 0, last_reply_at: rep ? rep.last : null, reply_users: (repliers.get(r.id) || []).slice(0, 5), reactions,
       attachments: files.filter((f) => f.message_id === r.id).map(fileOut),
@@ -439,7 +440,7 @@ route('GET', '/api/topics/:topic/messages', ({ params, query }) => {
   return { topic: topicOut(t.id), messages, has_more: rows.length === limit };
 });
 
-route('POST', '/api/topics/:topic/messages', ({ params, user, body, viaAi }) => {
+route('POST', '/api/topics/:topic/messages', ({ req, params, user, body, viaAi }) => {
   const t = resolveTopic(params.topic);
   const attachIds = Array.isArray(body.attachment_ids) ? [...new Set(body.attachment_ids.map(Number))].slice(0, 10) : [];
   const attach = attachIds.map((fid) => {
@@ -458,8 +459,11 @@ route('POST', '/api/topics/:topic/messages', ({ params, user, body, viaAi }) => 
     if (root.topic_id !== t.id) fail(400, 'That thread belongs to another topic');
   }
   const urgent = body.urgent === true ? 1 : 0;
-  const id = q('INSERT INTO messages (topic_id, parent_id, user_id, body, via_ai, urgent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(t.id, parentId, user.id, text, viaAi ? 1 : 0, urgent, now()).lastInsertRowid;
+  // Which AI wrote it ("Claude", "Chat"), shown as "<name>'s Claude". Only AI posts can carry one.
+  const agentHdr = String(req.headers['x-loft-agent'] || '').trim();
+  const agent = viaAi && /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,23}$/.test(agentHdr) ? agentHdr : null;
+  const id = q('INSERT INTO messages (topic_id, parent_id, user_id, body, via_ai, agent, urgent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(t.id, parentId, user.id, text, viaAi ? 1 : 0, agent, urgent, now()).lastInsertRowid;
   for (const f of attach) q('UPDATE files SET message_id = ? WHERE id = ?').run(id, f.id);
   const message = getMessage(id);
   broadcast('message.created', { message });
@@ -1063,7 +1067,7 @@ async function handleMcp(req, res, url) {
     tz: String(req.headers['x-loft-tz'] || url.searchParams.get('tz') || ''),
     api: async (method, p, payload) => {
       const r = await fetch(`http://127.0.0.1:${server.address().port}${p}`, {
-        method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}`, 'X-Loft-Client': 'mcp', 'X-Loft-Base': `${proto}://${req.headers.host}` },
+        method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}`, 'X-Loft-Client': 'mcp', 'X-Loft-Base': `${proto}://${req.headers.host}`, ...(req.headers['x-loft-agent'] ? { 'X-Loft-Agent': String(req.headers['x-loft-agent']) } : {}) },
         body: payload ? JSON.stringify(payload) : undefined,
       });
       const data = await r.json().catch(() => ({}));

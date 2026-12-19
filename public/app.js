@@ -113,44 +113,53 @@ async function startApp() {
   window.addEventListener('hashchange', onRoute);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') markRead(); });
   onRoute();
-  refreshAiStatus(); refreshClaude();
+  refreshAiStatus(); refreshAgents();
 }
 
-// ------------------------------------------------------------------ Claude in Loft (desktop app only)
-// With the desktop app, "@claude ..." in your own message is answered by Claude Code on this computer,
-// using your Claude login. Only your own messages trigger it, so teammates can't drive your Claude.
-const CLAUDE_RE = /(^|[^\w])@claude\b/i;
-const claudeHandled = new Set(); const claudeBusy = new Set();
-async function refreshClaude() {
-  if (!DESKTOP || !DESKTOP.claudeStatus) return;
-  S.claude = await DESKTOP.claudeStatus().catch(() => null);
-  if ($('#claude-local')) $('#claude-local').outerHTML = claudeLocalHtml();
+// ------------------------------------------------------------------ Your own AI in Loft (desktop app only)
+// With the desktop app, "@claude ..." (Claude Code) or "@chat ..." (OpenAI Codex) in your own message is
+// answered by that tool on this computer, using your own sign-in. Replies show as "<you>'s Claude" / "<you>'s Chat".
+// Only your own messages trigger it, so teammates can't drive your AI.
+const AGENT_IDS = ['claude', 'chat'];
+const agentRe = (id) => new RegExp(`(^|[^\\w])@${id}\\b[,:]?`, 'gi');
+const agentLabel = (id) => (S.agents && S.agents[id] && S.agents[id].label) || (id === 'chat' ? 'Chat' : 'Claude');
+const authorName = (m) => (m.agent ? `${m.user.name}'s ${m.agent}` : m.user.name);
+const activeAgents = () => (S.agents ? AGENT_IDS.filter((id) => S.agents[id] && S.agents[id].enabled && S.agents[id].found) : []);
+const agentHandled = new Set(); const agentBusy = new Map(); // "topic:root" -> agent id
+async function refreshAgents() {
+  if (!DESKTOP || !DESKTOP.agentStatus) return;
+  S.agents = await DESKTOP.agentStatus().catch(() => null);
+  if ($('#agents-local')) $('#agents-local').outerHTML = agentsLocalHtml();
 }
-const claudeTypingHtml = () => S.thread && claudeBusy.has(`${S.thread.root.topic_id}:${S.thread.root.id}`)
-  ? `<div class="msg claude-typing"><div class="avatar" style="background:var(--ai)">✦</div><div class="msg-main"><div class="msg-head"><span class="name">${esc(S.me.name)}'s Claude</span><span class="ai-badge">✦ via AI</span></div><div class="typing-bubble"><i></i><i></i><i></i></div></div></div>` : '';
-function claudeLocalHtml() {
-  const c = S.claude;
-  if (!DESKTOP || !DESKTOP.claudeStatus) return `<div id="claude-local" class="ai-local"><div><b>Talk to Claude right here in Loft</b></div><p class="muted small">Get the Loft desktop app, and you can write <code>@claude …</code> in any topic or thread and your own Claude answers there. No setup beyond signing in to Claude Code.</p></div>`;
-  if (!c) return '<div id="claude-local" class="ai-local"><span class="muted small">Checking for Claude Code…</span></div>';
-  return `<div id="claude-local" class="ai-local ${c.enabled && c.found ? 'on' : ''}">
-    <label class="switch-row"><input type="checkbox" data-action="claude-toggle" ${c.enabled ? 'checked' : ''} ${c.found ? '' : 'disabled'}><span><b>Answer me with Claude</b><br><span class="muted small">Write <code>@claude …</code> in a message and your own Claude replies in its thread. It uses Claude Code on this computer and your Claude login, so it costs no extra, and only works while this app is open.</span></span></label>
-    ${c.found ? `<p class="muted small">Claude Code ${esc(c.version || '')} found. Claude can use Loft’s tools only (no files, no terminal), and only your own messages can start it.</p>`
-      : '<p class="warn small">Claude Code isn’t installed on this computer. Install it from <b>claude.com/claude-code</b>, run <code>claude</code> once to sign in, then reopen this window.</p>'}
+function agentsLocalHtml() {
+  if (!DESKTOP || !DESKTOP.agentStatus) return `<div id="agents-local" class="ai-local"><div><b>Talk to your AI right here in Loft</b></div><p class="muted small">Get the Loft desktop app and you can write <code>@claude …</code> (Claude) or <code>@chat …</code> (ChatGPT / OpenAI) in any topic or thread. Your own AI answers there as “${esc(S.me.name)}’s Claude” or “${esc(S.me.name)}’s Chat”.</p></div>`;
+  if (!S.agents) return '<div id="agents-local" class="ai-local"><span class="muted small">Checking what’s installed…</span></div>';
+  const row = (id, what, note) => { const a = S.agents[id] || {};
+    return `<div class="agent-row ${a.enabled && a.found ? 'on' : ''}"><label class="switch-row"><input type="checkbox" data-action="agent-toggle" data-agent="${id}" ${a.enabled ? 'checked' : ''} ${a.found ? '' : 'disabled'}><span><b>@${id}</b> · ${what}<br>${a.found ? `<span class="muted small">${esc(a.version || 'Installed')} found. ${note}</span>` : `<span class="muted small">Not installed on this computer. Install it from ${esc(a.install || '')} and sign in, then reopen this window.</span>`}</span></label></div>`; };
+  return `<div id="agents-local" class="ai-local"><div><b>Talk to your AI in Loft</b></div>
+    <p class="muted small">Write <code>@claude …</code> or <code>@chat …</code> in a message. Your own AI answers in its thread as “${esc(S.me.name)}’s Claude” or “${esc(S.me.name)}’s Chat”. It uses the AI app already signed in on this computer (no API key) and only works while this app is open. Only your own messages can start it.</p>
+    ${row('claude', 'Claude (Claude Code)', 'It can use Loft’s tools only: no files, no terminal.')}
+    ${row('chat', 'ChatGPT / OpenAI (Codex CLI)', 'It can use Loft’s tools, and can also read files on this computer.')}
   </div>`;
 }
-async function askClaude(m) {
-  if (claudeHandled.has(m.id)) return; claudeHandled.add(m.id);
+const claudeTypingHtml = () => {
+  if (!S.thread) return '';
+  const id = agentBusy.get(`${S.thread.root.topic_id}:${S.thread.root.id}`); if (!id) return '';
+  return `<div class="msg claude-typing"><div class="avatar" style="background:var(--ai)">✦</div><div class="msg-main"><div class="msg-head"><span class="name">${esc(S.me.name)}'s ${esc(agentLabel(id))}</span><span class="ai-badge">✦ AI</span></div><div class="typing-bubble"><i></i><i></i><i></i></div></div></div>`;
+};
+async function askAgent(m, id) {
+  if (agentHandled.has(m.id)) return; agentHandled.add(m.id);
   const root = m.parent_id || m.id; const busyKey = `${m.topic_id}:${root}`;
-  claudeBusy.add(busyKey); renderTyping();
+  agentBusy.set(busyKey, id); renderTyping();
   if (!m.parent_id && S.route.topicId === m.topic_id) await openThread(m.id).catch(() => {}); else renderThreadMessages(true);
-  const text = m.body.replace(/(^|[^\w])@claude\b[,:]?/gi, '$1').trim() || m.body;
+  const text = m.body.replace(agentRe(id), '$1').trim() || m.body;
   let res;
-  try { res = await DESKTOP.claudeAsk({ token: S.token, text, topic: m.topic_name, messageId: m.id, parentId: m.parent_id || 0, author: S.me.name }); }
+  try { res = await DESKTOP.agentAsk({ agent: id, token: S.token, text, topic: m.topic_name, messageId: m.id, parentId: m.parent_id || 0, author: S.me.name }); }
   catch (e) { res = { ok: false, error: e.message }; }
-  claudeBusy.delete(busyKey); renderTyping(); renderThreadMessages();
+  agentBusy.delete(busyKey); renderTyping(); renderThreadMessages();
   if (!res.ok) return toast(`✦ ${res.error}`);
   try {
-    const { message } = await api('POST', `/api/topics/${m.topic_id}/messages`, { body: res.text, parent_id: root }, { 'X-Loft-Client': 'mcp' });
+    const { message } = await api('POST', `/api/topics/${m.topic_id}/messages`, { body: res.text, parent_id: root }, { 'X-Loft-Client': 'mcp', 'X-Loft-Agent': agentLabel(id) });
     if (S.thread && S.thread.root.id === root && !S.thread.replies.some((x) => x.id === message.id)) { S.thread.replies.push(message); renderThreadMessages(true); }
   } catch (e) { fail(e); }
 }
@@ -202,7 +211,7 @@ function handleEvent(ev) {
     case 'message.created': {
       const m = ev.message;
       maybeNotify(m);
-      if (S.claude && S.claude.enabled && S.claude.found && m.user.id === S.me.id && !m.via_ai && CLAUDE_RE.test(m.body)) askClaude(m);
+      if (m.user.id === S.me.id && !m.via_ai) { const id = activeAgents().find((a) => new RegExp(`(^|[^\\w])@${a}\\b`, 'i').test(m.body)); if (id) askAgent(m, id); }
       clearTyping(m.user.id, m.topic_id, m.parent_id);
       if (m.user.id === S.me.id && allLocal().some((x) => x.pending && !x.failed && x.body === m.body && (x.parent_id || null) === (m.parent_id || null))) break; // our own; the POST reply swaps it in
       if (!m.parent_id && S.route.tab === 'chat' && S.route.topicId === m.topic_id) {
@@ -308,7 +317,7 @@ function maybeNotify(m) {
   const myThread = S.thread && S.thread.root.id === m.parent_id;
   // When the app is focused, only interrupt for things aimed at you.
   if (focused && !mentionsMe && !myThread) return;
-  const n = new Notification(`${m.user.name}${m.via_ai ? ' (via AI)' : ''} in #${m.topic_name}${m.parent_id ? ' · thread' : ''}`, {
+  const n = new Notification(`${authorName(m)}${m.via_ai && !m.agent ? ' (via AI)' : ''} in #${m.topic_name}${m.parent_id ? ' · thread' : ''}`, {
     body: m.body.replace(/[*_`>#]/g, '').slice(0, 180), tag: `loft-${m.id}`, silent: !mentionsMe && !myThread,
   });
   n.onclick = () => { DESKTOP ? DESKTOP.focus() : window.focus(); goMessage(m); n.close(); };
@@ -378,11 +387,11 @@ function messageHtml(m, { compact = false, ctx = 'main', showTopic = false, unre
   const tchip = showTopic ? `<a class="chip topic-chip" href="${topicHref({ name: m.topic_name })}">#${esc(m.topic_name)}</a>` : '';
   const status = m.pending ? (m.failed
     ? `<div class="send-failed">Couldn't send. <button class="link-btn" data-action="retry-send" data-id="${m.id}">Try again</button> · <button class="link-btn" data-action="discard-send" data-id="${m.id}">Discard</button></div>` : '') : '';
-  const left = compact ? `<span class="hover-time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at).replace(/\s?[AP]M$/i, '')}</span>` : avatar(m.user);
+  const left = compact ? `<span class="hover-time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at).replace(/\s?[AP]M$/i, '')}</span>` : m.agent ? `<div class="avatar agent" title="${esc(authorName(m))}">✦</div>` : avatar(m.user);
   return `${unreadMark ? '<div class="new-divider" id="new-divider"><span>New</span></div>' : ''}<div class="msg ${compact ? 'compact' : ''} ${m.pinned ? 'pinned' : ''} ${m.urgent ? 'urgent' : ''} ${m.pending ? 'pending' : ''} ${m.failed ? 'failed' : ''} ${mine ? 'mine' : ''}" id="${ctx}-msg-${m.id}" data-id="${m.id}">
     ${left}
     <div class="msg-main">
-      ${compact ? '' : `<div class="msg-head"><span class="name">${esc(m.user.name)}</span>${m.via_ai ? '<span class="ai-badge" title="Posted by an AI assistant on this person\'s behalf">✦ via AI</span>' : ''}<span class="time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at)}</span>${m.edited_at ? '<span class="edited" title="Edited ' + fullTime(m.edited_at) + '">(edited)</span>' : ''}${m.pinned ? '<span class="pin-badge" title="Pinned">📌 Pinned</span>' : ''}${tchip}</div>`}
+      ${compact ? '' : `<div class="msg-head"><span class="name">${esc(authorName(m))}</span>${m.agent ? '<span class="ai-badge" title="An AI assistant, not ' + esc(m.user.name) + '">✦ AI</span>' : m.via_ai ? '<span class="ai-badge" title="Posted by an AI assistant on this person\'s behalf">✦ via AI</span>' : ''}<span class="time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at)}</span>${m.edited_at ? '<span class="edited" title="Edited ' + fullTime(m.edited_at) + '">(edited)</span>' : ''}${m.pinned ? '<span class="pin-badge" title="Pinned">📌 Pinned</span>' : ''}${tchip}</div>`}
       ${m.urgent ? '<div class="urgent-line"><span class="urgent-badge" title="Marked urgent by the sender">🚨 URGENT</span></div>' : ''}${body}${status}${reactions}${thread}
     </div>${actions}</div>`;
 }
@@ -391,7 +400,7 @@ function messageListHtml(list, opts = {}) {
   for (const m of list) {
     const day = dayLabel(m.created_at);
     if (opts.days !== false && (!prev || dayLabel(prev.created_at) !== day)) html += `<div class="day-divider"><span>${day}</span></div>`;
-    const compact = !opts.noCompact && prev && prev.user.id === m.user.id && m.via_ai === prev.via_ai && m.created_at - prev.created_at < 5 * 60e3 && dayLabel(prev.created_at) === day;
+    const compact = !opts.noCompact && prev && prev.user.id === m.user.id && m.via_ai === prev.via_ai && (m.agent || null) === (prev.agent || null) && m.created_at - prev.created_at < 5 * 60e3 && dayLabel(prev.created_at) === day;
     html += messageHtml(m, { ...opts, compact: compact && m.id !== opts.unreadFrom, unreadMark: m.id === opts.unreadFrom }); prev = m;
   }
   return html;
@@ -576,8 +585,8 @@ function updateSuggest(ta) {
   if (!m) return closeSuggest();
   const [, , sym, word] = m; const w = word.toLowerCase();
   const items = sym === '@'
-    ? [...S.users, ...(S.claude && S.claude.enabled && S.claude.found && !userByName('claude') ? [{ id: -1, name: 'claude', color: '#9a5cd0', ai: true }] : [])].filter((u) => u.name.toLowerCase().includes(w)).sort((x, y) => x.name.toLowerCase().startsWith(w) ? -1 : y.name.toLowerCase().startsWith(w) ? 1 : 0).slice(0, 6)
-      .map((u) => ({ insert: '@' + u.name, html: `${avatar(u, 'xs')}<b>${esc(u.name)}</b>${u.ai ? '<span class="muted">your Claude answers</span>' : u.id === S.me.id ? '<span class="muted">you</span>' : S.online.has(u.id) ? '<span class="on">● online</span>' : ''}` }))
+    ? [...S.users, ...activeAgents().filter((a) => !userByName(a)).map((a) => ({ id: -1, name: a, color: '#9a5cd0', ai: true }))].filter((u) => u.name.toLowerCase().includes(w)).sort((x, y) => x.name.toLowerCase().startsWith(w) ? -1 : y.name.toLowerCase().startsWith(w) ? 1 : 0).slice(0, 6)
+      .map((u) => ({ insert: '@' + u.name, html: `${avatar(u, 'xs')}<b>${esc(u.name)}</b>${u.ai ? '<span class="muted">your own AI answers</span>' : u.id === S.me.id ? '<span class="muted">you</span>' : S.online.has(u.id) ? '<span class="on">● online</span>' : ''}` }))
     : S.topics.filter((t) => !t.archived && t.name.includes(w)).slice(0, 6).map((t) => ({ insert: '#' + t.name, html: `<span class="hash">#</span><b>${esc(t.name)}</b>${t.description ? `<span class="muted">${esc(t.description.slice(0, 40))}</span>` : ''}` }));
   if (!items.length) return closeSuggest();
   const form = ta.closest('form');
@@ -633,8 +642,8 @@ function renderTyping() {
     const el = $('[data-typing]', form); if (!el) continue;
     const k = form.dataset.composer === 'thread' ? (S.thread && typingKey(S.thread.root.topic_id, S.thread.root.id)) : typingKey(S.route.topicId, null);
     const names = [...((k && typers.get(k)) || new Map()).values()].map((x) => x.name);
-    const busy = [...claudeBusy].some((b) => { const [t, r] = b.split(':').map(Number); return form.dataset.composer === 'thread' ? S.thread && S.thread.root.id === r : t === S.route.topicId; });
-    if (busy) { el.innerHTML = '<span class="dots ai"><i></i><i></i><i></i></span><b>✦ Claude</b> is working on it…'; continue; }
+    const busyId = [...agentBusy].find(([b]) => { const [t, r] = b.split(':').map(Number); return form.dataset.composer === 'thread' ? S.thread && S.thread.root.id === r : t === S.route.topicId; });
+    if (busyId) { el.innerHTML = `<span class="dots ai"><i></i><i></i><i></i></span><b>✦ ${esc(S.me.name)}'s ${esc(agentLabel(busyId[1]))}</b> is working on it…`; continue; }
     el.innerHTML = names.length ? `<span class="dots"><i></i><i></i><i></i></span><b>${esc(names.slice(0, 2).join(' and '))}${names.length > 2 ? ` and ${names.length - 2} more` : ''}</b> ${names.length > 1 ? 'are' : 'is'} typing…` : '';
   }
 }
@@ -666,6 +675,7 @@ function renderThreadMessages(forceBottom = false) {
   decorate(box);
   if (nearBottom) box.scrollTop = box.scrollHeight;
   const ta = $('textarea[data-edit]', box); if (ta) ta.focus();
+  renderTyping();
 }
 function closeThread() { S.thread = null; $('#thread-panel').hidden = true; $('#thread-panel').innerHTML = ''; }
 
@@ -959,14 +969,14 @@ function connectAiModal() {
   const ccCmd = `claude mcp add --transport http loft ${origin}/mcp --header "Authorization: Bearer ${S.token}" --header "X-Loft-TZ: ${tz}"`;
   const bridgeCfg = JSON.stringify({ mcpServers: { loft: { command: 'node', args: ['/ABSOLUTE/PATH/TO/loft-mcp.js'] } } }, null, 2);
   const code = (txt, shown = txt) => `<div class="code-block"><pre${shown.includes('\n') ? '' : ' class="wrap"'}>${esc(shown)}</pre><button class="copy" data-action="copy" data-text="${esc(txt)}">Copy</button></div>`;
-  refreshAiStatus(); refreshClaude();
+  refreshAiStatus(); refreshAgents();
   const connected = S.ai && S.ai.connected;
   openModal(`
     <h3>${connected ? '✦ AI connected' : `✦ Connect your AI to ${esc(S.config.workspace)}`}</h3>
     ${aiStatusHtml()}
     <div class="ai-hero">Claude (or any AI app that supports MCP) can work inside ${esc(S.config.workspace)} as <b>${esc(S.me.name)}</b>. Anything it writes is labelled <span class="ai-badge">✦ via AI</span>. The tools live on this server, so <b>you set this up once</b>: new features show up automatically when the server updates. Ask it to:
       <ul><li>Summarize a topic or catch you up on what you missed</li><li>Turn a messy discussion into a clean note</li><li>Pull ideas out of chat onto the Ideas board and organize them</li><li>Search across everything and answer questions</li><li>Manage the team calendar: schedule, move and clean up events</li></ul></div>
-    ${claudeLocalHtml()}
+    ${agentsLocalHtml()}
     <div class="step"><div class="num">A</div><div><h4>Claude app (desktop, web or mobile)</h4>
       ${isLocal ? '<p class="warn small">This server is running on your own computer, so the Claude app can’t reach it. Use B or C, or put the server online first.</p>' : ''}
       <p>In Claude, open <b>Settings → Connectors → Add custom connector</b>, name it <b>Loft</b>, and paste this URL:</p>
@@ -1020,7 +1030,7 @@ document.addEventListener('click', async (e) => {
       case 'new-topic': return topicModal();
       case 'edit-topic': return topicModal(currentTopic());
       case 'connect-ai': return connectAiModal();
-      case 'claude-toggle': { const r = await DESKTOP.claudeEnable(el.checked); S.claude = { ...S.claude, enabled: r.enabled }; $('#claude-local').outerHTML = claudeLocalHtml(); return toast(r.enabled ? '✦ Claude will answer when you write @claude' : 'Claude answers are off'); }
+      case 'agent-toggle': { const id = el.dataset.agent; const r = await DESKTOP.agentEnable(id, el.checked); S.agents[id].enabled = r.enabled; $('#agents-local').outerHTML = agentsLocalHtml(); return toast(r.enabled ? `✦ Your ${agentLabel(id)} will answer when you write @${id}` : `@${id} is off`); }
       case 'forget-ai': await api('DELETE', `/api/me/ai/${el.dataset.id}`); return refreshAiStatus();
       case 'msg-menu': return msgMenu(el, id);
       case 'copy-link': { const m = findMsg(id); await navigator.clipboard.writeText(`${location.origin}/#/m/${m.id}`).catch(() => {}); return toast('Link copied'); }

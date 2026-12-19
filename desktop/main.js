@@ -73,19 +73,20 @@ ipcMain.handle('set-server', async (e, input) => {
 });
 // "Let my Claude answer me here": only the Loft page itself may use these.
 const fromApp = (e) => { try { return !!serverOrigin() && new URL(e.senderFrame?.url || '').origin === serverOrigin(); } catch { return false; } };
-ipcMain.handle('claude-status', async (e) => {
+ipcMain.handle('agent-status', async (e) => {
   if (!fromApp(e)) throw new Error('Not allowed');
-  return { enabled: !!readConfig().claudeEnabled, ...(await claude.status()) };
+  const found = await claude.status(); const on = readConfig().agents || {};
+  return Object.fromEntries(Object.keys(found).map((id) => [id, { ...found[id], enabled: !!on[id] }]));
 });
-ipcMain.handle('claude-enable', async (e, on) => {
-  if (!fromApp(e)) throw new Error('Not allowed');
-  const c = readConfig(); c.claudeEnabled = !!on; writeConfig(c); return { enabled: !!on };
+ipcMain.handle('agent-enable', async (e, id, on) => {
+  if (!fromApp(e) || !claude.AGENTS[id]) throw new Error('Not allowed');
+  const c = readConfig(); c.agents = { ...(c.agents || {}), [id]: !!on }; writeConfig(c); return { enabled: !!on };
 });
-ipcMain.handle('claude-ask', async (e, req) => {
+ipcMain.handle('agent-ask', async (e, req) => {
   if (!fromApp(e)) throw new Error('Not allowed');
-  if (!readConfig().claudeEnabled) return { ok: false, error: 'Turn on “Answer me with Claude” first.' };
+  if (!claude.AGENTS[req.agent] || !(readConfig().agents || {})[req.agent]) return { ok: false, error: 'Turn that assistant on in Connect AI first.' };
   const str = (v, n) => String(v || '').slice(0, n);
-  return claude.ask({ server: serverOrigin(), token: str(req.token, 200), text: str(req.text, 8000), topic: str(req.topic, 60), messageId: Number(req.messageId) || 0, parentId: Number(req.parentId) || 0, author: str(req.author, 40) });
+  return claude.ask({ agent: req.agent, server: serverOrigin(), token: str(req.token, 200), text: str(req.text, 8000), topic: str(req.topic, 60), messageId: Number(req.messageId) || 0, parentId: Number(req.parentId) || 0, author: str(req.author, 40) });
 });
 app.on('before-quit', () => claude.stopAll());
 ipcMain.on('badge', (_e, n) => { const count = Math.max(0, Number(n) || 0); app.setBadgeCount(count); });
