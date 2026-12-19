@@ -246,6 +246,13 @@ function hydrateMessages(rows) {
     WHERE parent_id IN (${ph}) GROUP BY parent_id`).all(...ids);
   const rmap = new Map(replies.map((r) => [r.parent_id, r]));
   const files = q(`SELECT * FROM files WHERE message_id IN (${ph}) ORDER BY id`).all(...ids);
+  // Who replied in each thread (most recent first), for the avatars on the thread link.
+  const repliers = new Map();
+  for (const x of q(`SELECT m.parent_id, u.id, u.name, u.color, MAX(m.id) AS last FROM messages m JOIN users u ON u.id = m.user_id
+    WHERE m.parent_id IN (${ph}) GROUP BY m.parent_id, u.id ORDER BY last DESC`).all(...ids)) {
+    if (!repliers.has(x.parent_id)) repliers.set(x.parent_id, []);
+    repliers.get(x.parent_id).push({ id: x.id, name: x.name, color: x.color });
+  }
   return rows.map((r) => {
     const reactions = [];
     for (const x of reacts.filter((x) => x.message_id === r.id)) {
@@ -259,7 +266,7 @@ function hydrateMessages(rows) {
       user: { id: r.user_id, name: r.user_name, color: r.user_color },
       body: r.body, via_ai: !!r.via_ai, pinned: !!r.pinned, urgent: !!r.urgent,
       created_at: r.created_at, edited_at: r.edited_at,
-      reply_count: rep ? rep.c : 0, last_reply_at: rep ? rep.last : null, reactions,
+      reply_count: rep ? rep.c : 0, last_reply_at: rep ? rep.last : null, reply_users: (repliers.get(r.id) || []).slice(0, 5), reactions,
       attachments: files.filter((f) => f.message_id === r.id).map(fileOut),
     };
   });
@@ -503,6 +510,19 @@ route('POST', '/api/topics/:topic/read', ({ params, user, body }) => {
   const last = Number(body.last_id) || q('SELECT COALESCE(MAX(id),0) m FROM messages WHERE topic_id = ?').get(t.id).m;
   q(`INSERT INTO reads (user_id, topic_id, last_read_id) VALUES (?, ?, ?)
      ON CONFLICT(user_id, topic_id) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`).run(user.id, t.id, last);
+  return { ok: true };
+});
+// "Someone is typing" signal. Nothing is stored; clients hide it after a few seconds.
+const lastTyping = new Map();
+route('POST', '/api/topics/:topic/typing', ({ params, user, body }) => {
+  const t = resolveTopic(params.topic);
+  const parent = Number(body.parent_id) || null;
+  const key = `${user.id}:${t.id}:${parent}`;
+  if (Date.now() - (lastTyping.get(key) || 0) > 2000) {
+    lastTyping.set(key, Date.now());
+    if (lastTyping.size > 5000) lastTyping.clear();
+    broadcast('typing', { user_id: user.id, name: user.name, topic_id: t.id, parent_id: parent });
+  }
   return { ok: true };
 });
 route('GET', '/api/pins', ({ query }) => {

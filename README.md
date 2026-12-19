@@ -85,11 +85,11 @@ Send the invite link. Teammates either open it in a browser, or install the desk
 |---|---|
 | **Topics** | Channels such as `#product` and `#launch`. Each one has its own **Chat · Notes · Ideas · Pinned** tabs. Unread badges, archive, rename. |
 | **Threads** | Reply in a side panel so the main chat stays tidy. |
-| **Messages** | Markdown, @mentions, #topic links, reactions, edit (↑ edits your last one), delete, pin. |
+| **Messages** | Markdown with a formatting bar (⌘B, ⌘I, ⌘E, ⌘K), @mention and #topic suggestions as you type, quick reactions on hover, edit (↑ edits your last one), delete, pin, copy a link to a message. Messages appear the moment you send them (with Try again if the network drops), unsent text is kept per topic, you see who is typing, a red **New** line marks where you left off, and a button takes you back to the newest messages. |
 | **Message → Idea / Note** | 💡 turns a message into an idea card linked to its source. 📝 quotes it into a note. |
 | **Notes** | Shared Markdown docs with live autosave. If two edits clash you get a banner to resolve it. Clickable checklists. |
 | **PDF attachments** | Attach PDFs to any message with 📎 or by dropping them on the message box (up to 25 MB, 10 per message). They open in the browser's PDF viewer. The AI can read PDFs anyone attached and can attach its own, including turning a summary or report into a PDF. |
-| **Calendar** | A team calendar (📅 in the sidebar) plus a Calendar tab in each topic. Month view, a "next 14 days" list, all-day and timed events, attendees, location links. Events added or changed by AI are marked ✦. |
+| **Calendar** | A team calendar (📅 in the sidebar) plus a Calendar tab in each topic. Month and week views. Drag across days (or hours in week view) to create an event, drag an event to move it, drag its edge to make it longer; every change can be undone. Multi-day events show as one bar. Click an event for a quick card (edit, duplicate, delete). Keys: T today, ←/→, M/W, N new. Events added or changed by AI are marked ✦. |
 | **Ideas board** | New → Exploring → Doing → Done / Parked. Drag cards between columns and upvote them. |
 | **Search** | ⌘K / Ctrl+K across messages, notes and ideas. |
 | **Urgent** | Tap 🚨 in the message box to mark a message urgent. It gets a red marker and badge. |

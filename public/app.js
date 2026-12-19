@@ -4,7 +4,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = window.escapeHtml;
 const md = (s, o) => window.renderMarkdown(s, o);
 const SESSION = Math.random().toString(36).slice(2);
-const EMOJIS = ['👍', '❤️', '😂', '🎉', '🙌', '👀', '✅', '🔥'];
+const EMOJIS = ['👍', '❤️', '😂', '🎉', '🙌', '👀', '✅', '🔥', '🙏', '💯', '🤔', '😮', '😢', '🚀', '👏', '➕'];
 const STATUS = { new: '💭 New', exploring: '🔍 Exploring', doing: '🚧 Doing', done: '✅ Done', parked: '🅿️ Parked' };
 
 const S = {
@@ -27,9 +27,13 @@ async function api(method, path, body) {
   return data;
 }
 let toastTimer;
-function toast(msg) {
-  const t = $('#toast'); t.textContent = msg; t.hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 2600);
+// toast('Saved') or toast('Deleted', { action: 'Undo', onAction })
+function toast(msg, opts = {}) {
+  const t = $('#toast');
+  t.innerHTML = `<span>${esc(msg)}</span>${opts.action ? `<button>${esc(opts.action)}</button>` : ''}`;
+  if (opts.action) $('button', t).onclick = () => { t.hidden = true; opts.onAction(); };
+  t.hidden = false; t.classList.remove('in'); void t.offsetWidth; t.classList.add('in');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), opts.action ? 6000 : 2600);
 }
 const fail = (e) => { console.error(e); toast(e.message || 'Something went wrong'); };
 const timeLabel = (ts) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -152,14 +156,21 @@ function upsert(list, item, key = 'id') {
 function handleEvent(ev) {
   switch (ev.type) {
     case 'presence': S.online = new Set(ev.online); renderTeam(); break;
+    case 'typing': if (ev.user_id !== S.me.id) showTyping(ev); break;
     case 'ai.connected': if (ev.user_id === S.me.id) { refreshAiStatus(); toast(`✦ ${ev.client.label} is connected to Loft`); } break;
     case 'user.joined': if (!S.users.some((u) => u.id === ev.user.id)) S.users.push(ev.user); renderTeam(); break;
     case 'topic.changed': refreshTopics(); break;
     case 'message.created': {
       const m = ev.message;
       maybeNotify(m);
+      clearTyping(m.user.id, m.topic_id, m.parent_id);
+      if (m.user.id === S.me.id && allLocal().some((x) => x.pending && !x.failed && x.body === m.body && (x.parent_id || null) === (m.parent_id || null))) break; // our own; the POST reply swaps it in
       if (!m.parent_id && S.route.tab === 'chat' && S.route.topicId === m.topic_id) {
-        if (!S.messages.some((x) => x.id === m.id)) { S.messages.push(m); renderMessages(m.user.id === S.me.id); markRead(); }
+        if (!S.messages.some((x) => x.id === m.id)) {
+          const box = $('#messages'); const atBottom = box && box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+          S.messages.push(m); if (!atBottom && m.user.id !== S.me.id) S.newCount = (S.newCount || 0) + 1;
+          renderMessages(m.user.id === S.me.id); markRead();
+        }
       } else if (!m.parent_id) refreshTopics();
       if (m.parent_id && S.thread && S.thread.root.id === m.parent_id && !S.thread.replies.some((x) => x.id === m.id)) {
         S.thread.replies.push(m); renderThreadMessages(m.user.id === S.me.id);
@@ -214,6 +225,12 @@ const topicHref = (t, tab = '') => `#/t/${encodeURIComponent(t.name)}${tab && ta
 const noteHref = (n) => { const t = n.topic_id && topicById(n.topic_id); return S.route.topicId && t ? `${topicHref(t, 'notes')}/${n.id}` : `#/notes/${n.id}`; };
 
 async function onRoute() {
+  const mm = location.hash.match(/^#\/m\/(\d+)$/);
+  if (mm) {
+    try { const { message } = await api('GET', `/api/messages/${mm[1]}`); const t = topicById(message.topic_id); if (t) history.replaceState(null, '', topicHref(t)); await onRoute(); jumpToMessage(message); }
+    catch (e) { fail(e); }
+    return;
+  }
   const r = parseRoute();
   const first = S.topics.find((t) => !t.archived) || S.topics[0];
   if (!r) { if (first) location.replace(topicHref(first)); return; }
@@ -299,56 +316,91 @@ function renderHeader() {
 const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 const attachmentsHtml = (list) => list && list.length ? `<div class="atts">${list.map((f) => `
   <div class="att"><a class="att-main" href="${esc(f.url)}" target="_blank" rel="noopener" title="Open ${esc(f.filename)}"><span class="att-icon">PDF</span><span class="att-text"><b>${esc(f.filename)}</b><small>${f.pages ? `${f.pages} page${f.pages === 1 ? '' : 's'} · ` : ''}${fmtSize(f.size)}${f.via_ai ? ' · ✦ made by AI' : ''}</small></span></a><a class="att-dl" href="${esc(f.url)}?download=1" title="Download">⬇</a></div>`).join('')}</div>` : '';
-function messageHtml(m, { compact = false, ctx = 'main', showTopic = false } = {}) {
+const QUICK = ['👍', '✅', '😂'];
+function messageHtml(m, { compact = false, ctx = 'main', showTopic = false, unreadMark = false } = {}) {
   const mine = m.user.id === S.me.id;
   const editing = S.editingId === m.id && ctx !== 'list';
-  const reactions = m.reactions.length ? `<div class="reactions">${m.reactions.map((r) => `<button class="reaction ${r.user_ids.includes(S.me.id) ? 'mine' : ''}" data-action="toggle-reaction" data-id="${m.id}" data-emoji="${esc(r.emoji)}" title="${esc(r.users.join(', '))}">${r.emoji} ${r.users.length}</button>`).join('')}</div>` : '';
+  const reactions = m.reactions.length ? `<div class="reactions">${m.reactions.map((r) => `<button class="reaction ${r.user_ids.includes(S.me.id) ? 'mine' : ''}" data-action="toggle-reaction" data-id="${m.id}" data-emoji="${esc(r.emoji)}" title="${esc(r.users.join(', '))} reacted">${r.emoji}<span>${r.users.length}</span></button>`).join('')}<button class="reaction add" data-action="react" data-id="${m.id}" title="Add reaction">☺︎+</button></div>` : '';
+  const last = m.reply_users && m.reply_users.length ? m.reply_users : [];
   const thread = ctx !== 'thread' && !m.parent_id && m.reply_count
-    ? `<button class="thread-link" data-action="open-thread" data-id="${m.id}">💬 ${m.reply_count} ${m.reply_count === 1 ? 'reply' : 'replies'} <span class="muted">· last ${ago(m.last_reply_at)}</span></button>` : '';
-  const actions = ctx === 'list' ? '' : `<div class="msg-actions">
-      <button title="React" data-action="react" data-id="${m.id}">😊</button>
-      ${ctx === 'main' ? `<button title="Reply in thread" data-action="open-thread" data-id="${m.id}">💬</button>` : ''}
-      <button title="${m.pinned ? 'Unpin' : 'Pin'}" data-action="pin" data-id="${m.id}">📌</button>
-      <button title="Turn into idea" data-action="to-idea" data-id="${m.id}">💡</button>
-      <button title="Save to a note" data-action="to-note" data-id="${m.id}">📝</button>
-      ${mine ? `<button title="Edit" data-action="edit" data-id="${m.id}">✏️</button><button title="Delete" data-action="delete" data-id="${m.id}">🗑</button>` : ''}
+    ? `<button class="thread-link" data-action="open-thread" data-id="${m.id}">${last.slice(0, 3).map((u) => avatar(u, 'xs')).join('')}<b>${m.reply_count} ${m.reply_count === 1 ? 'reply' : 'replies'}</b><span class="muted">Last reply ${ago(m.last_reply_at)}</span><span class="go">View thread ›</span></button>` : '';
+  const actions = ctx === 'list' || m.pending ? '' : `<div class="msg-actions">
+      ${QUICK.map((e) => `<button class="qr" title="React ${e}" data-action="toggle-reaction" data-id="${m.id}" data-emoji="${e}">${e}</button>`).join('')}
+      <button title="More reactions" data-action="react" data-id="${m.id}">☺︎</button>
+      <span class="sep"></span>
+      ${ctx === 'main' ? `<button title="Reply in thread" data-action="open-thread" data-id="${m.id}">↩︎</button>` : ''}
+      ${mine ? `<button title="Edit" data-action="edit" data-id="${m.id}">✎</button>` : ''}
+      <button title="More" data-action="msg-menu" data-id="${m.id}">⋯</button>
     </div>`;
   const body = editing
     ? `<div class="edit-box"><textarea data-edit="${m.id}">${esc(S.editDraft)}</textarea><div class="row"><button class="btn sm primary" data-action="save-edit" data-id="${m.id}">Save</button><button class="btn sm" data-action="cancel-edit">Cancel</button><span class="muted small">Enter to save · Esc to cancel</span></div></div>`
     : `${m.body ? `<div class="body">${md(m.body)}</div>` : ''}${attachmentsHtml(m.attachments)}`;
   const tchip = showTopic ? `<a class="chip topic-chip" href="${topicHref({ name: m.topic_name })}">#${esc(m.topic_name)}</a>` : '';
-  return `<div class="msg ${compact ? 'compact' : ''} ${m.pinned ? 'pinned' : ''} ${m.urgent ? 'urgent' : ''}" id="${ctx}-msg-${m.id}" data-id="${m.id}">
-    ${avatar(m.user)}
+  const status = m.pending ? (m.failed
+    ? `<div class="send-failed">Couldn't send. <button class="link-btn" data-action="retry-send" data-id="${m.id}">Try again</button> · <button class="link-btn" data-action="discard-send" data-id="${m.id}">Discard</button></div>` : '') : '';
+  const left = compact ? `<span class="hover-time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at).replace(/\s?[AP]M$/i, '')}</span>` : avatar(m.user);
+  return `${unreadMark ? '<div class="new-divider" id="new-divider"><span>New</span></div>' : ''}<div class="msg ${compact ? 'compact' : ''} ${m.pinned ? 'pinned' : ''} ${m.urgent ? 'urgent' : ''} ${m.pending ? 'pending' : ''} ${m.failed ? 'failed' : ''} ${mine ? 'mine' : ''}" id="${ctx}-msg-${m.id}" data-id="${m.id}">
+    ${left}
     <div class="msg-main">
-      ${compact ? '' : `<div class="msg-head"><span class="name">${esc(m.user.name)}</span>${m.via_ai ? '<span class="ai-badge" title="Posted by an AI assistant on this person\'s behalf">✦ via AI</span>' : ''}<span class="time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at)}</span>${m.edited_at ? '<span class="edited">(edited)</span>' : ''}${m.pinned ? '<span class="pin-badge">📌</span>' : ''}${tchip}</div>`}
-      ${m.urgent ? '<div class="urgent-line"><span class="urgent-badge" title="Marked urgent by the sender">🚨 URGENT</span></div>' : ''}${body}${reactions}${thread}
+      ${compact ? '' : `<div class="msg-head"><span class="name">${esc(m.user.name)}</span>${m.via_ai ? '<span class="ai-badge" title="Posted by an AI assistant on this person\'s behalf">✦ via AI</span>' : ''}<span class="time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at)}</span>${m.edited_at ? '<span class="edited" title="Edited ' + fullTime(m.edited_at) + '">(edited)</span>' : ''}${m.pinned ? '<span class="pin-badge" title="Pinned">📌 Pinned</span>' : ''}${tchip}</div>`}
+      ${m.urgent ? '<div class="urgent-line"><span class="urgent-badge" title="Marked urgent by the sender">🚨 URGENT</span></div>' : ''}${body}${status}${reactions}${thread}
     </div>${actions}</div>`;
 }
 function messageListHtml(list, opts = {}) {
   let html = '', prev = null;
   for (const m of list) {
     const day = dayLabel(m.created_at);
-    if (opts.days !== false && (!prev || dayLabel(prev.created_at) !== day)) html += `<div class="day-divider">${day}</div>`;
+    if (opts.days !== false && (!prev || dayLabel(prev.created_at) !== day)) html += `<div class="day-divider"><span>${day}</span></div>`;
     const compact = !opts.noCompact && prev && prev.user.id === m.user.id && m.via_ai === prev.via_ai && m.created_at - prev.created_at < 5 * 60e3 && dayLabel(prev.created_at) === day;
-    html += messageHtml(m, { ...opts, compact }); prev = m;
+    html += messageHtml(m, { ...opts, compact: compact && m.id !== opts.unreadFrom, unreadMark: m.id === opts.unreadFrom }); prev = m;
   }
   return html;
 }
 const composerHtml = (kind, placeholder) => `
   <form class="composer" data-composer="${kind}">
-    <div class="composer-box"><textarea rows="1" placeholder="${esc(placeholder)}"></textarea><button class="attach-btn" type="button" data-action="attach-pdf" title="Attach a PDF">📎</button><input type="file" accept="application/pdf,.pdf" multiple hidden data-attach><button class="urgent-toggle" type="button" data-action="toggle-urgent" title="Mark urgent: it gets a red marker so it stands out">🚨</button><button class="send-btn" type="submit" disabled title="Send">➤</button></div>
-    <div class="pending-atts"></div>
-    <div class="hint">Drop a PDF here or use 📎 · Enter to send · Shift+Enter for a new line · **bold**, \`code\`, - lists, @name, #topic</div>
+    <div class="composer-box">
+      <textarea rows="1" placeholder="${esc(placeholder)}"></textarea>
+      <div class="pending-atts"></div>
+      <div class="composer-bar">
+        <button class="cbtn" type="button" data-action="fmt" data-f="bold" title="Bold (⌘B)"><b>B</b></button>
+        <button class="cbtn" type="button" data-action="fmt" data-f="italic" title="Italic (⌘I)"><i>I</i></button>
+        <button class="cbtn" type="button" data-action="fmt" data-f="code" title="Code (⌘E)"><code>&lt;/&gt;</code></button>
+        <button class="cbtn" type="button" data-action="fmt" data-f="link" title="Link (⌘K in the box)">🔗</button>
+        <button class="cbtn" type="button" data-action="fmt" data-f="list" title="Bulleted list">•≡</button>
+        <span class="csep"></span>
+        <button class="cbtn" type="button" data-action="fmt" data-f="mention" title="Mention someone">@</button>
+        <button class="cbtn attach-btn" type="button" data-action="attach-pdf" title="Attach a PDF (or paste / drop one)">📎</button><input type="file" accept="application/pdf,.pdf" multiple hidden data-attach>
+        <button class="cbtn urgent-toggle" type="button" data-action="toggle-urgent" aria-pressed="false" title="Mark urgent: it gets a red marker so it stands out">🚨</button>
+        <span class="spacer"></span>
+        <span class="enter-hint"><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line</span>
+        <button class="send-btn" type="submit" disabled title="Send (Enter)"><svg viewBox="0 0 16 16" width="15" height="15"><path d="M2 8l11-5-4 12-2-5z" fill="currentColor"/></svg></button>
+      </div>
+    </div>
+    <div class="typing" data-typing></div>
   </form>`;
+
+// Unsent text is kept per topic/thread, so switching away doesn't lose it.
+const draftKey = (form) => form.dataset.composer === 'thread' ? (S.thread ? `t${S.thread.root.id}` : null) : `c${S.route.topicId}`;
+const drafts = JSON.parse(localStorage.getItem('loft_drafts') || '{}');
+const saveDrafts = debounce(() => localStorage.setItem('loft_drafts', JSON.stringify(drafts)), 400);
+function saveDraft(form) { const k = draftKey(form); if (!k) return; const v = $('textarea', form).value; if (v.trim()) drafts[k] = v; else delete drafts[k]; saveDrafts(); }
+function restoreDraft(form) { const k = draftKey(form); const ta = $('textarea', form); ta.value = (k && drafts[k]) || ''; autoresize(ta); renderPending(form); }
 
 async function loadChat() {
   const t = currentTopic();
-  $('#main-body').innerHTML = `<div class="messages" id="messages"><div class="empty">Loading…</div></div>${composerHtml('main', `Message #${t.name}`)}`;
+  $('#main-body').innerHTML = `<div class="messages-wrap"><div class="messages" id="messages"><div class="empty">Loading…</div></div><button class="jump-new" id="jump-new" data-action="jump-bottom" hidden></button></div>${composerHtml('main', `Message #${t.name}`)}`;
+  const form = $('#main-body form.composer'); restoreDraft(form);
+  const unread = t.unread || 0;
   const r = await api('GET', `/api/topics/${t.id}/messages?limit=150`);
   if (S.route.topicId !== t.id) return;
-  S.messages = r.messages; S.hasMore = r.has_more;
-  renderMessages(true); markRead();
-  $('#main-body textarea').focus();
+  S.messages = r.messages; S.hasMore = r.has_more; S.newCount = 0;
+  // Where "New" goes: the first of the last `unread` messages from other people.
+  S.unreadFrom = null;
+  if (unread) { let n = 0; for (let i = S.messages.length - 1; i >= 0; i--) { if (S.messages[i].user.id !== S.me.id && ++n === unread) { S.unreadFrom = S.messages[i].id; break; } } }
+  renderMessages(true);
+  const nd = $('#new-divider'); if (nd) nd.scrollIntoView({ block: 'center' });
+  markRead();
+  $('textarea', form).focus();
 }
 function renderMessages(forceBottom = false) {
   const box = $('#messages'); if (!box) return;
@@ -356,12 +408,26 @@ function renderMessages(forceBottom = false) {
   const prevTop = box.scrollTop;
   const t = currentTopic();
   box.innerHTML = S.messages.length
-    ? (S.hasMore ? `<div style="text-align:center;padding:8px"><button class="btn sm" data-action="load-older">Load older messages</button></div>` : '') + messageListHtml(S.messages)
-    : `<div class="empty"><h3>This is the start of #${esc(t ? t.name : '')}</h3>${t && t.description ? esc(t.description) + '<br>' : ''}Say hi, share an idea, or start a thread.</div>`;
+    ? (S.hasMore ? `<div class="load-older"><button class="btn sm" data-action="load-older">Load older messages</button></div>` : `<div class="chan-start"><div class="chan-icon">#</div><h3>Welcome to #${esc(t ? t.name : '')}</h3><p class="muted">${t && t.description ? esc(t.description) + ' · ' : ''}This is the very beginning of the topic.</p></div>`) + messageListHtml(S.messages, { unreadFrom: S.unreadFrom })
+    : `<div class="empty chan-start"><div class="chan-icon">#</div><h3>This is the start of #${esc(t ? t.name : '')}</h3><p class="muted">${t && t.description ? esc(t.description) + '<br>' : ''}Say hi, share an idea, or start a thread.</p></div>`;
   decorate(box);
   box.scrollTop = nearBottom ? box.scrollHeight : prevTop;
+  if (nearBottom) S.newCount = 0;
+  updateJump();
   const ta = $('textarea[data-edit]', box); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
 }
+function updateJump() {
+  const box = $('#messages'); const j = $('#jump-new'); if (!box || !j) return;
+  const far = box.scrollHeight - box.scrollTop - box.clientHeight > 300;
+  if (!far) S.newCount = 0;
+  j.hidden = !far;
+  j.textContent = S.newCount ? `↓ ${S.newCount} new message${S.newCount === 1 ? '' : 's'}` : '↓ Jump to latest';
+  j.classList.toggle('has-new', !!S.newCount);
+}
+document.addEventListener('scroll', (e) => {
+  if (e.target.id === 'messages') updateJump();
+  if (e.target.classList && e.target.classList.contains('messages') && $('.msg-menu')) { $$('.msg-menu').forEach((p) => p.remove()); $$('.msg.menu-open').forEach((x) => x.classList.remove('menu-open')); }
+}, true);
 async function loadOlder() {
   const t = currentTopic(); const box = $('#messages');
   const r = await api('GET', `/api/topics/${t.id}/messages?limit=100&before=${S.messages[0].id}`);
@@ -401,27 +467,141 @@ async function uploadPdfs(form, files) {
   }
 }
 
+let tmpSeq = 0;
 async function sendMessage(form) {
   const ta = $('textarea', form); const text = ta.value.trim();
   const files = (pendingFiles.get(form) || []);
   if (files.some((f) => !f.id) || (!text && !files.length)) return;
+  closeSuggest();
   const kind = form.dataset.composer;
-  const topicId = kind === 'thread' ? S.thread.root.topic_id : S.route.topicId;
   const urgentBtn = $('.urgent-toggle', form); const urgent = urgentBtn.classList.contains('on');
-  ta.value = ''; autoresize(ta); $('.send-btn', form).disabled = true; urgentBtn.classList.remove('on');
-  pendingFiles.set(form, []); renderPending(form);
-  try {
-    const { message } = await api('POST', `/api/topics/${topicId}/messages`, { body: text, parent_id: kind === 'thread' ? S.thread.root.id : undefined, urgent: urgent || undefined, attachment_ids: files.length ? files.map((f) => f.id) : undefined });
-    if (kind === 'thread') { if (!S.thread.replies.some((x) => x.id === message.id)) { S.thread.replies.push(message); renderThreadMessages(true); } }
-    else if (!S.messages.some((x) => x.id === message.id)) { S.messages.push(message); renderMessages(true); }
-  } catch (e) { ta.value = text; if (urgent) urgentBtn.classList.add('on'); pendingFiles.set(form, files); renderPending(form); fail(e); }
+  const payload = { topicId: kind === 'thread' ? S.thread.root.topic_id : S.route.topicId, body: text, parent_id: kind === 'thread' ? S.thread.root.id : undefined, urgent: urgent || undefined, attachment_ids: files.length ? files.map((f) => f.id) : undefined };
+  ta.value = ''; autoresize(ta); urgentBtn.classList.remove('on'); urgentBtn.setAttribute('aria-pressed', 'false');
+  pendingFiles.set(form, []); renderPending(form); saveDraft(form);
+  // Show it right away; swap in the real message when the server answers.
+  const tmp = { id: -(++tmpSeq), pending: true, payload, kind, body: text, user: S.me, created_at: Date.now(), reactions: [], attachments: files.map((f) => ({ filename: f.name, url: '#', size: 0 })), urgent: !!urgent, topic_id: payload.topicId, parent_id: payload.parent_id || null };
+  S.unreadFrom = null;
+  pushLocal(tmp);
+  postPending(tmp);
 }
+function pushLocal(m) {
+  if (m.kind === 'thread') { if (S.thread && S.thread.root.id === m.parent_id) { S.thread.replies.push(m); renderThreadMessages(true); } }
+  else if (S.route.topicId === m.topic_id) { S.messages.push(m); renderMessages(true); }
+}
+function replaceLocal(tmpId, real) {
+  for (const list of [S.messages, S.thread ? S.thread.replies : []]) {
+    const i = list.findIndex((x) => x.id === tmpId);
+    if (i < 0) continue;
+    if (real && !list.some((x) => x.id === real.id)) list[i] = real; else list.splice(i, 1);
+  }
+  renderMessages(); renderThreadMessages();
+}
+async function postPending(tmp) {
+  tmp.failed = false;
+  const p = tmp.payload;
+  try {
+    const { message } = await api('POST', `/api/topics/${p.topicId}/messages`, { body: p.body, parent_id: p.parent_id, urgent: p.urgent, attachment_ids: p.attachment_ids });
+    replaceLocal(tmp.id, message);
+  } catch (e) { tmp.failed = true; renderMessages(); renderThreadMessages(); fail(e); }
+}
+const allLocal = () => [...S.messages, ...(S.thread ? S.thread.replies : [])];
+
 function autoresize(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 220) + 'px'; }
 
 function findMsg(id) {
   id = Number(id);
-  return S.messages.find((m) => m.id === id) || (S.thread && (S.thread.root.id === id ? S.thread.root : S.thread.replies.find((m) => m.id === id))) || S.pins.find((m) => m.id === id);
+  return allLocal().find((m) => m.id === id) || S.messages.find((m) => m.id === id) || (S.thread && (S.thread.root.id === id ? S.thread.root : S.thread.replies.find((m) => m.id === id))) || S.pins.find((m) => m.id === id);
 }
+
+// ------------------------------------------------------------------ composer helpers
+// Wrap the selection (or insert a placeholder) with Markdown.
+function formatText(form, f) {
+  const ta = $('textarea', form); ta.focus();
+  const a = ta.selectionStart, b = ta.selectionEnd, sel = ta.value.slice(a, b);
+  const wrap = (l, r, ph) => { const inner = sel || ph; ta.setRangeText(l + inner + r, a, b, 'end'); if (!sel) ta.setSelectionRange(a + l.length, a + l.length + inner.length); };
+  if (f === 'bold') wrap('**', '**', 'bold');
+  else if (f === 'italic') wrap('_', '_', 'italic');
+  else if (f === 'code') sel.includes('\n') ? wrap('```\n', '\n```', 'code') : wrap('`', '`', 'code');
+  else if (f === 'link') { if (/^https?:\/\//.test(sel)) { ta.setRangeText(`[link](${sel})`, a, b, 'end'); ta.setSelectionRange(a + 1, a + 5); } else wrap('[', '](https://)', 'text'); }
+  else if (f === 'list') { const ls = ta.value.lastIndexOf('\n', a - 1) + 1; const block = ta.value.slice(ls, b); ta.setRangeText(block.split('\n').map((l) => (l.startsWith('- ') ? l : '- ' + l)).join('\n'), ls, b, 'end'); }
+  else if (f === 'mention') { const pre = a && !/\s/.test(ta.value[a - 1]) ? ' @' : '@'; ta.setRangeText(pre, a, b, 'end'); }
+  autoresize(ta); renderPending(form); saveDraft(form); updateSuggest(ta);
+}
+
+// @name and #topic suggestions while typing.
+let SG = null;
+function updateSuggest(ta) {
+  const pos = ta.selectionStart; const before = ta.value.slice(0, pos);
+  const m = before.match(/(^|[\s(])([@#])([\w.-]{0,30})$/);
+  if (!m) return closeSuggest();
+  const [, , sym, word] = m; const w = word.toLowerCase();
+  const items = sym === '@'
+    ? S.users.filter((u) => u.name.toLowerCase().includes(w)).sort((x, y) => x.name.toLowerCase().startsWith(w) ? -1 : y.name.toLowerCase().startsWith(w) ? 1 : 0).slice(0, 6)
+      .map((u) => ({ insert: '@' + u.name, html: `${avatar(u, 'xs')}<b>${esc(u.name)}</b>${u.id === S.me.id ? '<span class="muted">you</span>' : S.online.has(u.id) ? '<span class="on">● online</span>' : ''}` }))
+    : S.topics.filter((t) => !t.archived && t.name.includes(w)).slice(0, 6).map((t) => ({ insert: '#' + t.name, html: `<span class="hash">#</span><b>${esc(t.name)}</b>${t.description ? `<span class="muted">${esc(t.description.slice(0, 40))}</span>` : ''}` }));
+  if (!items.length) return closeSuggest();
+  const form = ta.closest('form');
+  SG = { ta, items, i: SG && SG.ta === ta ? Math.min(SG.i, items.length - 1) : 0, start: pos - word.length - 1 };
+  let box = $('.suggest', form);
+  if (!box) { box = document.createElement('div'); box.className = 'suggest'; (ta.closest('.composer-box') || ta.parentElement).appendChild(box); }
+  box.innerHTML = `<div class="sg-head">${sym === '@' ? 'People' : 'Topics'}<span>↑↓ to choose · Tab or Enter to insert</span></div>` + items.map((it, i) => `<button type="button" class="sg-item ${i === SG.i ? 'sel' : ''}" data-action="pick-suggest" data-i="${i}">${it.html}</button>`).join('');
+}
+function closeSuggest() { SG = null; $$('.suggest').forEach((b) => b.remove()); }
+function applySuggest(i) {
+  if (!SG) return; const { ta, items, start } = SG; const it = items[i]; if (!it) return;
+  ta.setRangeText(it.insert + ' ', start, ta.selectionStart, 'end');
+  closeSuggest(); ta.focus(); autoresize(ta);
+  const form = ta.closest('form.composer'); if (form) { renderPending(form); saveDraft(form); }
+}
+
+// "⋯" menu on a message.
+function msgMenu(btn, id) {
+  const m = findMsg(id); if (!m) return;
+  $$('.emoji-pop, .msg-menu').forEach((p) => p.remove());
+  const mine = m.user.id === S.me.id;
+  const pop = document.createElement('div'); pop.className = 'msg-menu';
+  pop.innerHTML = `
+    <button data-action="open-thread" data-id="${m.parent_id || m.id}">↩︎ Reply in thread</button>
+    ${m.parent_id ? '' : `<button data-action="quote" data-id="${m.id}">❝ Quote in reply</button>`}
+    <button data-action="copy-link" data-id="${m.id}">🔗 Copy link</button>
+    <button data-action="copy" data-text="${esc(m.body)}">⧉ Copy text</button>
+    <hr>
+    <button data-action="pin" data-id="${m.id}">📌 ${m.pinned ? 'Unpin' : 'Pin to topic'}</button>
+    <button data-action="to-idea" data-id="${m.id}">💡 Turn into idea</button>
+    <button data-action="to-note" data-id="${m.id}">📝 Save to a note</button>
+    ${mine ? `<hr><button data-action="edit" data-id="${m.id}">✎ Edit</button><button class="danger" data-action="delete" data-id="${m.id}">🗑 Delete</button>` : ''}`;
+  document.body.appendChild(pop);
+  const r = btn.getBoundingClientRect(); const pr = pop.getBoundingClientRect();
+  let top = r.bottom + 4; if (top + pr.height > innerHeight - 8) top = r.top - pr.height - 4;
+  pop.style.top = `${Math.max(8, top)}px`; pop.style.left = `${Math.max(8, r.right - pr.width)}px`;
+  btn.closest('.msg').classList.add('menu-open');
+}
+
+// Typing indicators.
+const typers = new Map(); // key topic:parent -> Map(userId -> {name, t})
+const typingKey = (topicId, parentId) => `${topicId}:${parentId || 0}`;
+function showTyping(ev) {
+  const k = typingKey(ev.topic_id, ev.parent_id);
+  if (!typers.has(k)) typers.set(k, new Map());
+  const map = typers.get(k); const old = map.get(ev.user_id); if (old) clearTimeout(old.t);
+  map.set(ev.user_id, { name: ev.name, t: setTimeout(() => { map.delete(ev.user_id); renderTyping(); }, 5000) });
+  renderTyping();
+}
+function clearTyping(userId, topicId, parentId) { const map = typers.get(typingKey(topicId, parentId)); if (map && map.has(userId)) { clearTimeout(map.get(userId).t); map.delete(userId); renderTyping(); } }
+function renderTyping() {
+  for (const form of $$('form.composer')) {
+    const el = $('[data-typing]', form); if (!el) continue;
+    const k = form.dataset.composer === 'thread' ? (S.thread && typingKey(S.thread.root.topic_id, S.thread.root.id)) : typingKey(S.route.topicId, null);
+    const names = [...((k && typers.get(k)) || new Map()).values()].map((x) => x.name);
+    el.innerHTML = names.length ? `<span class="dots"><i></i><i></i><i></i></span><b>${esc(names.slice(0, 2).join(' and '))}${names.length > 2 ? ` and ${names.length - 2} more` : ''}</b> ${names.length > 1 ? 'are' : 'is'} typing…` : '';
+  }
+}
+const sendTyping = (() => { let last = 0; return (form) => {
+  if (Date.now() - last < 2500) return; last = Date.now();
+  const thread = form.dataset.composer === 'thread';
+  const topicId = thread ? S.thread && S.thread.root.topic_id : S.route.topicId; if (!topicId) return;
+  api('POST', `/api/topics/${topicId}/typing`, { parent_id: thread ? S.thread.root.id : null }).catch(() => {});
+}; })();
 
 // ------------------------------------------------------------------ thread panel
 async function openThread(id, flashId) {
@@ -429,8 +609,9 @@ async function openThread(id, flashId) {
   const r = await api('GET', `/api/messages/${id}/thread`);
   S.thread = r;
   panel.innerHTML = `<div class="thread-head"><div><h3>Thread</h3><div class="muted">#${esc(r.root.topic_name)}</div></div><button class="icon-btn" data-action="close-thread" title="Close">✕</button></div>
-    <div class="messages" id="thread-messages"></div>${composerHtml('thread', 'Reply in thread…')}`;
+    <div class="messages" id="thread-messages"></div>${composerHtml('thread', 'Reply…')}`;
   panel.hidden = false;
+  restoreDraft($('form.composer', panel));
   renderThreadMessages(true);
   if (flashId) { const el = $(`#thread-msg-${flashId}`); if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); } }
   $('textarea', panel).focus();
@@ -620,132 +801,7 @@ function ideaModal(idea = null, defaults = {}) {
   m.title.focus();
 }
 
-// ------------------------------------------------------------------ calendar
-const pad2 = (n) => String(n).padStart(2, '0');
-const localDay = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-const localTime = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-const addDays = (dayStr, n) => { const d = new Date(dayStr + 'T00:00:00'); d.setDate(d.getDate() + n); return localDay(d); };
-// The local days an event covers. All-day events are stored as whole UTC days, so use their dates as-is.
-function eventDays(e) {
-  if (e.all_day) { const out = []; for (let d = e.start_date; d <= e.end_date && out.length < 400; d = addDays(d, 1)) out.push(d); return out; }
-  const out = []; const end = new Date(Date.parse(e.end) - 1);
-  for (let d = localDay(new Date(e.start)); d <= localDay(end) && out.length < 400; d = addDays(d, 1)) out.push(d);
-  return out;
-}
-const eventTimeLabel = (e) => e.all_day ? 'All day' : `${timeLabel(Date.parse(e.start))}–${timeLabel(Date.parse(e.end))}`;
-
-async function loadCalendar() {
-  if (!S.cal) { const n = new Date(); S.cal = { month: new Date(n.getFullYear(), n.getMonth(), 1), events: [], upcoming: [] }; }
-  $('#main-body').innerHTML = `<div class="cal-wrap"><div class="cal-main" id="cal-main"><div class="empty">Loading…</div></div><aside class="cal-side" id="cal-side"></aside></div>`;
-  await reloadCalendar.now();
-}
-function calGrid() {
-  const m = S.cal.month; const first = new Date(m); first.setDate(1 - m.getDay()); // weeks start on Sunday
-  return Array.from({ length: 42 }, (_, i) => { const d = new Date(first); d.setDate(first.getDate() + i); return d; });
-}
-const reloadCalendar = Object.assign(debounce(() => reloadCalendar.now().catch(fail), 150), {
-  now: async () => {
-    const t = currentTopic(); const grid = calGrid();
-    const end = new Date(grid[41]); end.setDate(end.getDate() + 1);
-    const tq = t ? `&topic=${t.id}` : '';
-    const [month, upcoming] = await Promise.all([
-      api('GET', `/api/calendar?from=${encodeURIComponent(grid[0].toISOString())}&to=${encodeURIComponent(end.toISOString())}${tq}`),
-      api('GET', `/api/calendar?from=${encodeURIComponent(new Date().toISOString())}&to=${encodeURIComponent(new Date(Date.now() + 14 * 864e5).toISOString())}${tq}`),
-    ]);
-    S.cal.events = month.events; S.cal.upcoming = upcoming.events;
-    renderCalendar();
-  },
-});
-function renderCalendar() {
-  const box = $('#cal-main'); if (!box) return;
-  const t = currentTopic(); const today = localDay(new Date()); const m = S.cal.month;
-  const byDay = new Map();
-  for (const e of S.cal.events) for (const d of eventDays(e)) { if (!byDay.has(d)) byDay.set(d, []); byDay.get(d).push(e); }
-  for (const list of byDay.values()) list.sort((a, b) => (b.all_day - a.all_day) || a.start.localeCompare(b.start));
-  const chip = (e) => `<button class="cal-ev ${e.all_day ? 'allday' : ''}" data-action="cal-open" data-id="${e.id}" title="${esc(e.title)} · ${eventTimeLabel(e)}">${e.via_ai ? '<span class="ai-dot" title="Added or changed by AI">✦ </span>' : ''}${esc(e.title)}${e.all_day ? '' : `<span class="tm">${timeLabel(Date.parse(e.start))}</span>`}</button>`;
-  box.innerHTML = `
-    <div class="cal-bar">
-      <button class="btn sm" data-action="cal-nav" data-d="-1" title="Previous month">‹</button>
-      <button class="btn sm" data-action="cal-nav" data-d="0">Today</button>
-      <button class="btn sm" data-action="cal-nav" data-d="1" title="Next month">›</button>
-      <h3>${m.toLocaleDateString([], { month: 'long', year: 'numeric' })}</h3>
-      <span class="spacer"></span>
-      <button class="btn ghost sm" data-action="cal-ai-hint" title="Let Claude manage this calendar">✦ Ask AI</button>
-      <button class="btn primary sm" data-action="cal-new">＋ New event</button>
-    </div>
-    <div class="cal-grid">
-      ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="cal-dow">${d}</div>`).join('')}
-      ${calGrid().map((d) => { const k = localDay(d); const evs = byDay.get(k) || [];
-        return `<div class="cal-cell ${d.getMonth() !== m.getMonth() ? 'other' : ''} ${k === today ? 'today' : ''}" data-action="cal-day" data-day="${k}">
-          <div class="cal-num">${d.getDate()}</div>${evs.slice(0, 3).map(chip).join('')}${evs.length > 3 ? `<button class="cal-more" data-action="cal-day-list" data-day="${k}">+${evs.length - 3} more</button>` : ''}</div>`; }).join('')}
-    </div>`;
-  const side = $('#cal-side');
-  let last = '';
-  side.innerHTML = `<h4>Next 14 days${t ? ` in #${esc(t.name)}` : ''}</h4>` + (S.cal.upcoming.length ? S.cal.upcoming.map((e) => {
-    const d = e.all_day ? e.start_date : localDay(new Date(e.start));
-    const head = d !== last ? `<div class="cal-up-day">${new Date(d + 'T00:00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}</div>` : '';
-    last = d;
-    return `${head}<button class="cal-up" data-action="cal-open" data-id="${e.id}"><span class="t">${esc(e.title)}${e.via_ai ? ' <span class="ai-badge">✦ AI</span>' : ''}</span>
-      <span class="meta">${eventTimeLabel(e)}${e.location ? ' · ' + esc(e.location) : ''}${!t && e.topic_name ? ' · #' + esc(e.topic_name) : ''}</span>
-      ${e.attendees.length ? `<span class="who">${e.attendees.map((a) => avatar(a, 'xs')).join('')}</span>` : ''}</button>`;
-  }).join('') : '<p class="muted small">Nothing scheduled. Click a day to add an event, or ask your AI to.</p>');
-}
-function findEvent(id) { id = Number(id); return S.cal.events.find((e) => e.id === id) || S.cal.upcoming.find((e) => e.id === id); }
-function eventModal(ev = null, day = null) {
-  const now = new Date(); now.setMinutes(0, 0, 0); now.setHours(now.getHours() + 1);
-  const startD = ev ? (ev.all_day ? ev.start_date : localDay(new Date(ev.start))) : (day || localDay(now));
-  const endD = ev ? (ev.all_day ? ev.end_date : localDay(new Date(ev.end))) : startD;
-  const startT = ev && !ev.all_day ? localTime(new Date(ev.start)) : localTime(now);
-  const endT = ev && !ev.all_day ? localTime(new Date(ev.end)) : localTime(new Date(now.getTime() + 36e5));
-  const allDay = ev ? ev.all_day : false;
-  const going = new Set(ev ? ev.attendees.map((a) => a.id) : [S.me.id]);
-  const topicId = ev ? ev.topic_id : S.route.topicId;
-  const m = openModal(`
-    <h3>${ev ? 'Event' : 'New event'} ${ev && ev.via_ai ? '<span class="ai-badge" title="Created or last changed by an AI assistant">✦ AI</span>' : ''}</h3>
-    <label>Title<input name="title" maxlength="200" required placeholder="e.g. Investor call"></label>
-    <label class="check"><input type="checkbox" name="allday" ${allDay ? 'checked' : ''}> All day</label>
-    <div class="row cal-when">
-      <label>Starts<input type="date" name="sd" value="${startD}" required></label>
-      <label class="timed">&nbsp;<input type="time" name="st" value="${startT}"></label>
-      <label>Ends<input type="date" name="ed" value="${endD}" required></label>
-      <label class="timed">&nbsp;<input type="time" name="et" value="${endT}"></label>
-    </div>
-    <div class="row">
-      <label style="flex:1">Location / link<input name="location" maxlength="300" placeholder="Zoom link, room, address…"></label>
-      <label style="flex:1">Topic<select name="topic"><option value="">No topic</option>${S.topics.map((t) => `<option value="${t.id}" ${t.id === topicId ? 'selected' : ''}>#${esc(t.name)}</option>`).join('')}</select></label>
-    </div>
-    <div><div class="small" style="margin-bottom:4px">Who's going</div><div class="cal-people">${S.users.map((u) => `<label class="person"><input type="checkbox" name="who" value="${u.id}" ${going.has(u.id) ? 'checked' : ''}>${avatar(u, 'xs')}${esc(u.name)}</label>`).join('')}</div></div>
-    <label>Notes<textarea name="description" maxlength="5000" placeholder="Agenda, prep, links…"></textarea></label>
-    ${ev ? `<div class="muted small">Added by ${esc(ev.created_by || 'someone')}${ev.updated_by && ev.updated_by !== ev.created_by ? ` · last edited by ${esc(ev.updated_by)}` : ''} · ${ago(ev.updated_at)}</div>` : ''}
-    <div class="actions">${ev ? '<button type="button" class="btn danger left" data-del>Delete</button>' : ''}<button type="button" class="btn" data-close>Cancel</button><button class="btn primary">${ev ? 'Save' : 'Add event'}</button></div>`, { form: true });
-  m.title.value = ev ? ev.title : ''; m.location.value = ev ? ev.location : ''; m.description.value = ev ? ev.description : '';
-  const sync = () => $$('.timed', m).forEach((el) => { el.hidden = m.allday.checked; });
-  m.allday.onchange = sync; sync();
-  m.sd.onchange = () => { if (m.ed.value < m.sd.value) m.ed.value = m.sd.value; };
-  m.onsubmit = async (e) => {
-    e.preventDefault();
-    const all = m.allday.checked;
-    const payload = {
-      title: m.title.value, all_day: all, location: m.location.value, description: m.description.value, topic: m.topic.value || null,
-      attendees: $$('input[name=who]:checked', m).map((x) => Number(x.value)),
-      start: all ? m.sd.value : new Date(`${m.sd.value}T${m.st.value || '09:00'}`).toISOString(),
-      end: all ? m.ed.value : new Date(`${m.ed.value}T${m.et.value || '10:00'}`).toISOString(),
-    };
-    try {
-      if (ev) await api('PATCH', `/api/calendar/${ev.id}`, payload); else await api('POST', '/api/calendar', payload);
-      closeModal(); toast(ev ? 'Event saved' : 'Event added'); reloadCalendar();
-    } catch (err) { fail(err); }
-  };
-  const del = $('[data-del]', m);
-  if (del) del.onclick = async () => { if (confirm(`Delete “${ev.title}”?`)) { await api('DELETE', `/api/calendar/${ev.id}`).catch(fail); closeModal(); reloadCalendar(); } };
-  m.title.focus();
-}
-function dayListModal(day) {
-  const evs = S.cal.events.filter((e) => eventDays(e).includes(day));
-  openModal(`<h3>${new Date(day + 'T00:00:00').toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}</h3>
-    ${evs.map((e) => `<button class="cal-up" data-action="cal-open" data-id="${e.id}"><span class="t">${esc(e.title)}</span><span class="meta">${eventTimeLabel(e)}</span></button>`).join('')}
-    <div class="actions"><button class="btn" data-action="cal-day" data-day="${day}">＋ Add event</button><button class="btn" data-close>Close</button></div>`);
-}
+// Calendar lives in calendar.js.
 
 // ------------------------------------------------------------------ pins
 async function loadPins(silent = false) {
@@ -841,6 +897,11 @@ function searchModal() {
     if (e.key === 'Enter' && items[sel]) { closeModal(); items[sel](); }
   };
 }
+// Scroll to a message in the open topic and highlight it, or open its thread.
+function jumpToMessage(m) {
+  if (m.parent_id) return openThread(m.parent_id, m.id).catch(fail);
+  setTimeout(() => { const el = $(`#main-msg-${m.id}`); if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.classList.add('flash'); } else openThread(m.id).catch(fail); }, 150);
+}
 async function goMessage(m) {
   const t = topicById(m.topic_id);
   if (t && (S.route.topicId !== t.id || S.route.tab !== 'chat')) location.hash = topicHref(t);
@@ -902,6 +963,8 @@ async function downloadMcp() {
 
 // ------------------------------------------------------------------ events
 document.addEventListener('click', async (e) => {
+  if (!e.target.closest('.suggest') && !e.target.closest('.composer textarea, textarea[data-edit]')) closeSuggest();
+  if (!e.target.closest('[data-action="msg-menu"]')) { $$('.msg-menu').forEach((p) => p.remove()); $$('.msg.menu-open').forEach((x) => x.classList.remove('menu-open')); }
   const el = e.target.closest('[data-action]'); if (!el) {
     if (!e.target.closest('.emoji-pop')) $$('.emoji-pop').forEach((p) => p.remove());
     return;
@@ -915,21 +978,14 @@ document.addEventListener('click', async (e) => {
       case 'edit-topic': return topicModal(currentTopic());
       case 'connect-ai': return connectAiModal();
       case 'forget-ai': await api('DELETE', `/api/me/ai/${el.dataset.id}`); return refreshAiStatus();
-      case 'cal-nav': {
-        const d = Number(el.dataset.d); const n = new Date();
-        S.cal.month = d === 0 ? new Date(n.getFullYear(), n.getMonth(), 1) : new Date(S.cal.month.getFullYear(), S.cal.month.getMonth() + d, 1);
-        return reloadCalendar.now();
-      }
-      case 'cal-new': return eventModal();
-      case 'cal-day': if (e.target.closest('.cal-ev, .cal-more')) return; return eventModal(null, el.dataset.day);
-      case 'cal-day-list': return dayListModal(el.dataset.day);
-      case 'cal-open': { const ev = findEvent(el.dataset.id) || (await api('GET', `/api/calendar/${el.dataset.id}`)).event; return eventModal(ev); }
-      case 'cal-ai-hint': {
-        const t = currentTopic();
-        const p = `Using Loft, look at ${t ? `#${t.name}` : 'our team calendar'} for the next two weeks. Schedule anything we agreed in chat that isn't on the calendar yet, and flag clashes.`;
-        await navigator.clipboard.writeText(p).catch(() => {});
-        return toast('Prompt copied. Paste it into Claude (needs Connect AI set up).');
-      }
+      case 'msg-menu': return msgMenu(el, id);
+      case 'copy-link': { const m = findMsg(id); await navigator.clipboard.writeText(`${location.origin}/#/m/${m.id}`).catch(() => {}); return toast('Link copied'); }
+      case 'quote': { const m = findMsg(id); const ta = $('#main-body form.composer textarea'); if (!ta) return; ta.value = `${m.body.split('\n').map((l) => '> ' + l).join('\n')}\n\n${ta.value}`; autoresize(ta); ta.focus(); renderPending(ta.closest('form')); return; }
+      case 'retry-send': { const m = allLocal().find((x) => x.id === id); if (m) { m.failed = false; renderMessages(); renderThreadMessages(); postPending(m); } return; }
+      case 'discard-send': { const m = allLocal().find((x) => x.id === id); if (m) { replaceLocal(m.id, null); const ta = $(m.kind === 'thread' ? '#thread-panel textarea' : '#main-body form.composer textarea'); if (ta && !ta.value) { ta.value = m.body; autoresize(ta); } } return; }
+      case 'jump-bottom': { const box = $('#messages'); S.newCount = 0; box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' }); return; }
+      case 'fmt': return formatText(el.closest('form'), el.dataset.f);
+      case 'pick-suggest': return applySuggest(Number(el.dataset.i));
       case 'attach-pdf': $('input[data-attach]', el.closest('form')).click(); return;
       case 'unattach': { const form = el.closest('form'); const list = pendingFiles.get(form) || []; const [f] = list.splice(Number(el.dataset.i), 1); renderPending(form); if (f && f.id) api('DELETE', `/api/files/${f.id}`).catch(() => {}); return; }
       case 'toggle-urgent': el.classList.toggle('on'); el.setAttribute('aria-pressed', el.classList.contains('on')); $('textarea', el.closest('form')).focus(); return;
@@ -954,7 +1010,19 @@ document.addEventListener('click', async (e) => {
         pop.innerHTML = EMOJIS.map((x) => `<button data-action="toggle-reaction" data-id="${id}" data-emoji="${x}">${x}</button>`).join('');
         msgEl.appendChild(pop); return;
       }
-      case 'toggle-reaction': $$('.emoji-pop').forEach((p) => p.remove()); return api('POST', `/api/messages/${id}/reactions`, { emoji: el.dataset.emoji });
+      case 'toggle-reaction': {
+        $$('.emoji-pop').forEach((p) => p.remove());
+        // Update the count right away; the server's event confirms it.
+        const m = findMsg(id); const emoji = el.dataset.emoji;
+        if (m && m.reactions) {
+          const r = m.reactions.find((x) => x.emoji === emoji);
+          if (r && r.user_ids.includes(S.me.id)) { r.user_ids = r.user_ids.filter((u) => u !== S.me.id); r.users = r.users.filter((u) => u !== S.me.name); if (!r.user_ids.length) m.reactions = m.reactions.filter((x) => x !== r); }
+          else if (r) { r.user_ids.push(S.me.id); r.users.push(S.me.name); }
+          else m.reactions.push({ emoji, user_ids: [S.me.id], users: [S.me.name] });
+          renderMessages(); renderThreadMessages();
+        }
+        return api('POST', `/api/messages/${id}/reactions`, { emoji });
+      }
       case 'pin': { const m = findMsg(id); await api('PATCH', `/api/messages/${id}`, { pinned: !m.pinned }); return toast(m.pinned ? 'Unpinned' : 'Pinned'); }
       case 'to-idea': { const m = findMsg(id); const first = m.body.split('\n')[0].replace(/[#*_`>]/g, '').trim(); return ideaModal(null, { title: first.slice(0, 120), body: m.body.length > first.length ? m.body : '', topic_id: m.topic_id, source_message_id: m.id }); }
       case 'to-note': return toNoteModal(findMsg(id));
@@ -986,7 +1054,8 @@ async function saveEdit(id) {
 
 document.addEventListener('input', (e) => {
   const t = e.target;
-  if (t.matches('.composer textarea')) { autoresize(t); renderPending(t.closest('form')); }
+  if (t.matches('.composer textarea')) { const f = t.closest('form'); autoresize(t); renderPending(f); saveDraft(f); if (t.value.trim()) sendTyping(f); updateSuggest(t); }
+  if (t.matches('textarea[data-edit]')) updateSuggest(t);
   if (t.matches('textarea[data-edit]')) S.editDraft = t.value;
   if (t.matches('[data-note-title], [data-note-body]')) noteInput();
 });
@@ -1005,12 +1074,27 @@ document.addEventListener('change', async (e) => {
 document.addEventListener('dragover', (e) => { const f = e.target.closest && e.target.closest('form.composer'); if (f && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); f.classList.add('drop'); } });
 document.addEventListener('dragleave', (e) => { const f = e.target.closest && e.target.closest('form.composer'); if (f) f.classList.remove('drop'); });
 document.addEventListener('drop', (e) => { const f = e.target.closest && e.target.closest('form.composer'); if (!f) return; e.preventDefault(); f.classList.remove('drop'); uploadPdfs(f, [...e.dataTransfer.files]); });
+document.addEventListener('paste', (e) => {
+  const f = e.target.closest && e.target.closest('form.composer'); if (!f) return;
+  const files = [...(e.clipboardData?.files || [])].filter((x) => x.type === 'application/pdf' || /\.pdf$/i.test(x.name));
+  if (files.length) { e.preventDefault(); uploadPdfs(f, files); }
+});
 document.addEventListener('submit', (e) => {
   const f = e.target.closest('form.composer'); if (!f) return;
   e.preventDefault(); sendMessage(f);
 });
 document.addEventListener('keydown', (e) => {
   const t = e.target;
+  if (SG && t === SG.ta) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); SG.i = (SG.i + (e.key === 'ArrowDown' ? 1 : -1) + SG.items.length) % SG.items.length; $$('.sg-item').forEach((b, i) => b.classList.toggle('sel', i === SG.i)); return; }
+    if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.stopImmediatePropagation(); return applySuggest(SG.i); }
+    if (e.key === 'Escape') { e.preventDefault(); return closeSuggest(); }
+  }
+  if (t.matches('.composer textarea') && (e.metaKey || e.ctrlKey) && !e.shiftKey) {
+    const f = { b: 'bold', i: 'italic', e: 'code', k: 'link' }[e.key.toLowerCase()];
+    if (f) { e.preventDefault(); e.stopImmediatePropagation(); return formatText(t.closest('form'), f); }
+  }
+  if (e.key === 'Escape' && $('.msg-menu')) { $$('.msg-menu').forEach((p) => p.remove()); $$('.msg.menu-open').forEach((x) => x.classList.remove('menu-open')); return; }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); return searchModal(); }
   if (e.key === 'Escape') {
     if ($('#modal-root').innerHTML) return closeModal();
