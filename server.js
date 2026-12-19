@@ -155,6 +155,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS files (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_files_message ON files(message_id);`);
+if (!hasColumn('files', 'text')) db.exec('ALTER TABLE files ADD COLUMN text TEXT'); // cached page texts (JSON array)
 
 const now = () => Date.now();
 const q = (sql) => db.prepare(sql);
@@ -811,6 +812,48 @@ route('GET', '/api/files/:id', ({ params }) => {
   const f = q('SELECT * FROM files WHERE id = ?').get(Number(params.id));
   if (!f) fail(404, 'File not found');
   return { file: fileOut(f) };
+});
+// Text of a PDF, for the AI: extracted once with pdf.js (via unpdf) and cached.
+const extracting = new Map();
+async function pdfPages(f) {
+  if (f.text) return JSON.parse(f.text);
+  if (!extracting.has(f.id)) {
+    extracting.set(f.id, (async () => {
+      const { getDocumentProxy, extractText } = await import('unpdf');
+      const data = new Uint8Array(fs.readFileSync(path.join(FILES_DIR, `${f.key}.pdf`)));
+      let pdf;
+      try { pdf = await getDocumentProxy(data); }
+      catch (e) { fail(422, /password/i.test(e.message) ? 'This PDF is password-protected, so it can\'t be read' : `This PDF couldn't be read (${e.message})`); }
+      const { totalPages, text } = await extractText(pdf, { mergePages: false });
+      const pages = text.map((t) => String(t || '').normalize('NFKC').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim());
+      q('UPDATE files SET text = ?, pages = ? WHERE id = ?').run(JSON.stringify(pages), totalPages, f.id);
+      return pages;
+    })().finally(() => extracting.delete(f.id)));
+  }
+  return extracting.get(f.id);
+}
+route('GET', '/api/files/:ref/text', async ({ params, query }) => {
+  const ref = params.ref;
+  const f = /^\d+$/.test(ref) ? q('SELECT * FROM files WHERE id = ?').get(Number(ref)) : q('SELECT * FROM files WHERE key = ?').get(ref);
+  if (!f) fail(404, 'File not found');
+  const pages = await pdfPages(f);
+  const total = pages.length;
+  let from = 1, to = total;
+  const m = String(query.get('pages') || '').match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+  if (m) { from = Math.max(1, +m[1]); to = Math.min(total, m[2] ? +m[2] : +m[1]); }
+  // Cap one response at ~80k characters; the caller asks for the next pages.
+  const out = []; let chars = 0;
+  for (let n = from; n <= to; n++) {
+    const t = pages[n - 1] || '';
+    if (out.length && chars + t.length > 80_000) break;
+    out.push({ page: n, text: t.length > 80_000 ? t.slice(0, 80_000) + ' …[page truncated]' : t }); chars += t.length;
+  }
+  const textChars = pages.reduce((a, t) => a + t.replace(/\s/g, '').length, 0);
+  const scanned = textChars < 30 * Math.max(1, total);
+  const msg = f.message_id ? q('SELECT m.id, m.topic_id, t.name AS topic_name, u.name AS user_name FROM messages m JOIN topics t ON t.id = m.topic_id JOIN users u ON u.id = m.user_id WHERE m.id = ?').get(f.message_id) : null;
+  const res = { file: fileOut({ ...f, pages: total }), total_pages: total, pages: out, next_page: out.length && out[out.length - 1].page < to ? out[out.length - 1].page + 1 : null, scanned, message: msg };
+  if (scanned && query.get('include_pdf') === '1' && f.size <= 10 * 1048576) res.pdf_base64 = fs.readFileSync(path.join(FILES_DIR, `${f.key}.pdf`)).toString('base64');
+  return res;
 });
 route('DELETE', '/api/files/:id', ({ params, user }) => {
   const f = q('SELECT * FROM files WHERE id = ?').get(Number(params.id));

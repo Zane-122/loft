@@ -1,7 +1,7 @@
 // Loft MCP tools, served by the Loft server itself (POST /mcp) so every client gets new tools
 // on deploy. The stdio file people download (mcp/loft-mcp.js) only forwards to this.
 export const VERSION = '2.0.0';
-export const INSTRUCTIONS = 'Loft is the team\'s chat + shared notes + ideas board + calendar. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked; messages can carry PDF attachments (attach_pdf); the calendar holds team events (call list_events first to get today\'s date and the user\'s timezone). Read before you write. Cite messages as [msg id]. Only post messages or PDFs, edit notes, change ideas or calendar events when the user asks; prefer update_note mode "append" over "replace".';
+export const INSTRUCTIONS = 'Loft is the team\'s chat + shared notes + ideas board + calendar. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked; messages can carry PDF attachments (read them with read_pdf, send with attach_pdf); the calendar holds team events (call list_events first to get today\'s date and the user\'s timezone). Read before you write. Cite messages as [msg id]. Only post messages or PDFs, edit notes, change ideas or calendar events when the user asks; prefer update_note mode "append" over "replace".';
 
 const STATUSES = ['new', 'exploring', 'doing', 'done', 'parked'];
 const DOWS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -43,7 +43,7 @@ export function createMcp({ api, tz, base }) {
     const body = m.body.split('\n').map((l) => `${bodyIndent}  ${l}`).join('\n');
     const extra = [];
     if (m.reactions && m.reactions.length) extra.push(`reactions: ${m.reactions.map((r) => `${r.emoji}×${r.users.length} (${r.users.join(', ')})`).join(' ')}`);
-    for (const f of m.attachments || []) extra.push(`📎 ${f.filename} (${f.pages ? `${f.pages} p, ` : ''}${kb(f.size)}) ${BASE}${f.url}`);
+    for (const f of m.attachments || []) extra.push(`📎 [file ${f.id}] ${f.filename} (${f.pages ? `${f.pages} p, ` : ''}${kb(f.size)}) ${BASE}${f.url}`);
     if (!m.replies && m.reply_count) extra.push(`${m.reply_count} thread repl${m.reply_count === 1 ? 'y' : 'ies'} (read_thread ${m.id})`);
     let out = `${head}\n${body}${extra.length ? `\n${bodyIndent}  [${extra.join(' · ')}]` : ''}`;
     if (m.replies && m.replies.length) out += '\n' + m.replies.map((r) => fmtMsg(r, indent + '    ↳ ')).join('\n');
@@ -217,6 +217,44 @@ export function createMcp({ api, tz, base }) {
         else ({ file } = await api('GET', `/api/files/${Number(upload_file_id)}`));
         const { message } = await api('POST', `/api/topics/${encodeURIComponent(String(topic).replace(/^#/, ''))}/messages`, { body: text || '', parent_id: thread_id, attachment_ids: [file.id] });
         return `Posted [msg ${message.id}] in #${message.topic_name}${message.parent_id ? ` (thread ${message.parent_id})` : ''} with 📎 ${file.filename} (${file.pages ? `${file.pages} page${file.pages === 1 ? '' : 's'}, ` : ''}${kb(file.size)}): ${BASE}${file.url}`;
+      },
+    },
+    {
+      name: 'read_pdf',
+      description: 'Read the text of a PDF attached in Loft (by anyone), page by page. Find file ids in read_topic, read_thread, get_activity or search output ("📎 [file 12] name.pdf"), or pass a message id to read that message\'s attachments, or paste a Loft PDF link. Long PDFs come back in parts: call again with the "pages" it suggests.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          file_id: { type: 'number', description: 'Attachment id, from "[file N]"' },
+          message_id: { type: 'number', description: 'Read the PDF(s) attached to this message instead' },
+          url: { type: 'string', description: 'A Loft PDF link (…/files/<key>/name.pdf)' },
+          pages: { type: 'string', description: 'Page or range, e.g. "3" or "10-20" (default: from the start)' },
+        },
+      },
+      annotations: RO,
+      async run({ file_id, message_id, url, pages }) {
+        let refs = [];
+        if (file_id) refs = [String(file_id)];
+        else if (url) { const m = String(url).match(/\/files\/([A-Za-z0-9_-]{20,})\//); if (!m) throw new Error('That is not a Loft PDF link'); refs = [m[1]]; }
+        else if (message_id) {
+          const { message } = await api('GET', `/api/messages/${Number(message_id)}`);
+          refs = (message.attachments || []).map((f) => String(f.id));
+          if (!refs.length) return `[msg ${message.id}] has no attachments.`;
+        } else throw new Error('Give file_id, message_id or url.');
+        const content = [];
+        for (const ref of refs.slice(0, 5)) {
+          const r = await api('GET', `/api/files/${encodeURIComponent(ref)}/text${qs({ pages, include_pdf: 1 })}`);
+          const where = r.message ? ` · attached by ${r.message.user_name} in #${r.message.topic_name} [msg ${r.message.id}]` : ' · not attached to a message yet';
+          const range = r.pages.length ? `pages ${r.pages[0].page}–${r.pages[r.pages.length - 1].page} of ${r.total_pages}` : `0 of ${r.total_pages} pages`;
+          let text = `📎 [file ${r.file.id}] ${r.file.filename} · ${range} · ${kb(r.file.size)}${where}\n${BASE}${r.file.url}\n`;
+          if (r.scanned) text += `\nThis PDF has little or no text layer (probably scanned images or slides as pictures), so the text below may be empty or partial.${r.pdf_base64 ? ' The PDF itself is attached to this result as well.' : ' Open the link to view it.'}\n`;
+          text += r.pages.map((p) => `\n--- page ${p.page} ---\n${p.text || '(no text on this page)'}`).join('\n');
+          if (r.next_page) text += `\n\n[More: call read_pdf again with pages="${r.next_page}-${r.total_pages}"]`;
+          content.push({ type: 'text', text });
+          if (r.pdf_base64) content.push({ type: 'resource', resource: { uri: `${BASE}${r.file.url}`, mimeType: 'application/pdf', blob: r.pdf_base64 } });
+        }
+        if (refs.length > 5) content.push({ type: 'text', text: `(${refs.length - 5} more attachment(s) on this message: read them by file_id)` });
+        return { content };
       },
     },
     {
@@ -465,7 +503,10 @@ export function createMcp({ api, tz, base }) {
         case 'tools/call': {
           const tool = tools.find((t) => t.name === params.name);
           if (!tool) return err(-32602, `Unknown tool: ${params.name}`);
-          try { return ok({ content: [{ type: 'text', text: await tool.run(params.arguments || {}) }] }); }
+          try {
+            const out = await tool.run(params.arguments || {});
+            return ok({ content: typeof out === 'string' ? [{ type: 'text', text: out }] : out.content });
+          }
           catch (e) { return ok({ content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true }); }
         }
         case 'prompts/list': return ok({ prompts: prompts.map(({ name, description, arguments: args }) => ({ name, description, arguments: args })) });
