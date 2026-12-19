@@ -3,6 +3,7 @@ const { app, BrowserWindow, Menu, shell, ipcMain, session, dialog } = require('e
 const path = require('node:path');
 const fs = require('node:fs');
 const { setupUpdates, checkNow } = require('./updater');
+const claude = require('./claude-runner');
 
 const CONFIG = () => path.join(app.getPath('userData'), 'config.json');
 const readConfig = () => { try { return JSON.parse(fs.readFileSync(CONFIG(), 'utf8')); } catch { return {}; } };
@@ -70,6 +71,23 @@ ipcMain.handle('set-server', async (e, input) => {
     return { ok: false, error: `Couldn’t find a Loft workspace at ${url.origin}.` };
   }
 });
+// "Let my Claude answer me here": only the Loft page itself may use these.
+const fromApp = (e) => { try { return !!serverOrigin() && new URL(e.senderFrame?.url || '').origin === serverOrigin(); } catch { return false; } };
+ipcMain.handle('claude-status', async (e) => {
+  if (!fromApp(e)) throw new Error('Not allowed');
+  return { enabled: !!readConfig().claudeEnabled, ...(await claude.status()) };
+});
+ipcMain.handle('claude-enable', async (e, on) => {
+  if (!fromApp(e)) throw new Error('Not allowed');
+  const c = readConfig(); c.claudeEnabled = !!on; writeConfig(c); return { enabled: !!on };
+});
+ipcMain.handle('claude-ask', async (e, req) => {
+  if (!fromApp(e)) throw new Error('Not allowed');
+  if (!readConfig().claudeEnabled) return { ok: false, error: 'Turn on “Answer me with Claude” first.' };
+  const str = (v, n) => String(v || '').slice(0, n);
+  return claude.ask({ server: serverOrigin(), token: str(req.token, 200), text: str(req.text, 8000), topic: str(req.topic, 60), messageId: Number(req.messageId) || 0, parentId: Number(req.parentId) || 0, author: str(req.author, 40) });
+});
+app.on('before-quit', () => claude.stopAll());
 ipcMain.on('badge', (_e, n) => { const count = Math.max(0, Number(n) || 0); app.setBadgeCount(count); });
 ipcMain.on('focus', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
 ipcMain.on('attention', () => { if (win && !win.isFocused()) { win.flashFrame(true); if (isMac) app.dock.bounce('informational'); } });

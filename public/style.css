@@ -554,3 +554,12 @@ form.composer.drop .composer-box { outline: 2px dashed var(--accent); outline-of
 .app:has(.thread-panel:not([hidden])) .main .enter-hint { display: none; }
 @media (max-width: 1100px) { .enter-hint { display: none; } }
 .side-link .ico { width: 18px; text-align: center; flex: none; }
+
+/* Claude in Loft (desktop) */
+.ai-local { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; display: grid; gap: 6px; }
+.ai-local.on { border-color: #cdb5ec; background: var(--ai-soft); }
+.ai-local p { margin: 0; }
+.switch-row { display: flex; flex-direction: row; gap: 10px; align-items: flex-start; color: var(--text); font-weight: 400; cursor: pointer; }
+.switch-row input { width: auto; margin-top: 3px; }
+.ai-local code { font-size: .9em; background: rgba(0,0,0,.06); padding: 0 4px; border-radius: 4px; }
+.typing .dots.ai i { background: var(--ai); }

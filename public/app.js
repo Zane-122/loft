@@ -16,10 +16,10 @@ const S = {
 };
 
 // ------------------------------------------------------------------ utils
-async function api(method, path, body) {
+async function api(method, path, body, headers) {
   const res = await fetch(path, {
     method,
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${S.token}`, 'X-Loft-Session': SESSION },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${S.token}`, 'X-Loft-Session': SESSION, ...headers },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
@@ -113,7 +113,44 @@ async function startApp() {
   window.addEventListener('hashchange', onRoute);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') markRead(); });
   onRoute();
-  refreshAiStatus();
+  refreshAiStatus(); refreshClaude();
+}
+
+// ------------------------------------------------------------------ Claude in Loft (desktop app only)
+// With the desktop app, "@claude ..." in your own message is answered by Claude Code on this computer,
+// using your Claude login. Only your own messages trigger it, so teammates can't drive your Claude.
+const CLAUDE_RE = /(^|[^\w])@claude\b/i;
+const claudeHandled = new Set(); const claudeBusy = new Set();
+async function refreshClaude() {
+  if (!DESKTOP || !DESKTOP.claudeStatus) return;
+  S.claude = await DESKTOP.claudeStatus().catch(() => null);
+  if ($('#claude-local')) $('#claude-local').outerHTML = claudeLocalHtml();
+}
+function claudeLocalHtml() {
+  const c = S.claude;
+  if (!DESKTOP || !DESKTOP.claudeStatus) return `<div id="claude-local" class="ai-local"><div><b>Talk to Claude right here in Loft</b></div><p class="muted small">Get the Loft desktop app, and you can write <code>@claude …</code> in any topic or thread and your own Claude answers there. No setup beyond signing in to Claude Code.</p></div>`;
+  if (!c) return '<div id="claude-local" class="ai-local"><span class="muted small">Checking for Claude Code…</span></div>';
+  return `<div id="claude-local" class="ai-local ${c.enabled && c.found ? 'on' : ''}">
+    <label class="switch-row"><input type="checkbox" data-action="claude-toggle" ${c.enabled ? 'checked' : ''} ${c.found ? '' : 'disabled'}><span><b>Answer me with Claude</b><br><span class="muted small">Write <code>@claude …</code> in a message and your own Claude replies in its thread. It uses Claude Code on this computer and your Claude login, so it costs no extra, and only works while this app is open.</span></span></label>
+    ${c.found ? `<p class="muted small">Claude Code ${esc(c.version || '')} found. Claude can use Loft’s tools only (no files, no terminal), and only your own messages can start it.</p>`
+      : '<p class="warn small">Claude Code isn’t installed on this computer. Install it from <b>claude.com/claude-code</b>, run <code>claude</code> once to sign in, then reopen this window.</p>'}
+  </div>`;
+}
+async function askClaude(m) {
+  if (claudeHandled.has(m.id)) return; claudeHandled.add(m.id);
+  const root = m.parent_id || m.id; const busyKey = `${m.topic_id}:${root}`;
+  claudeBusy.add(busyKey); renderTyping();
+  if (!m.parent_id && S.route.topicId === m.topic_id) openThread(m.id).catch(() => {});
+  const text = m.body.replace(/(^|[^\w])@claude\b[,:]?/gi, '$1').trim() || m.body;
+  let res;
+  try { res = await DESKTOP.claudeAsk({ token: S.token, text, topic: m.topic_name, messageId: m.id, parentId: m.parent_id || 0, author: S.me.name }); }
+  catch (e) { res = { ok: false, error: e.message }; }
+  claudeBusy.delete(busyKey); renderTyping();
+  if (!res.ok) return toast(`✦ ${res.error}`);
+  try {
+    const { message } = await api('POST', `/api/topics/${m.topic_id}/messages`, { body: res.text, parent_id: root }, { 'X-Loft-Client': 'mcp' });
+    if (S.thread && S.thread.root.id === root && !S.thread.replies.some((x) => x.id === message.id)) { S.thread.replies.push(message); renderThreadMessages(true); }
+  } catch (e) { fail(e); }
 }
 
 // ------------------------------------------------------------------ AI connection status
@@ -163,6 +200,7 @@ function handleEvent(ev) {
     case 'message.created': {
       const m = ev.message;
       maybeNotify(m);
+      if (S.claude && S.claude.enabled && S.claude.found && m.user.id === S.me.id && !m.via_ai && CLAUDE_RE.test(m.body)) askClaude(m);
       clearTyping(m.user.id, m.topic_id, m.parent_id);
       if (m.user.id === S.me.id && allLocal().some((x) => x.pending && !x.failed && x.body === m.body && (x.parent_id || null) === (m.parent_id || null))) break; // our own; the POST reply swaps it in
       if (!m.parent_id && S.route.tab === 'chat' && S.route.topicId === m.topic_id) {
@@ -536,8 +574,8 @@ function updateSuggest(ta) {
   if (!m) return closeSuggest();
   const [, , sym, word] = m; const w = word.toLowerCase();
   const items = sym === '@'
-    ? S.users.filter((u) => u.name.toLowerCase().includes(w)).sort((x, y) => x.name.toLowerCase().startsWith(w) ? -1 : y.name.toLowerCase().startsWith(w) ? 1 : 0).slice(0, 6)
-      .map((u) => ({ insert: '@' + u.name, html: `${avatar(u, 'xs')}<b>${esc(u.name)}</b>${u.id === S.me.id ? '<span class="muted">you</span>' : S.online.has(u.id) ? '<span class="on">● online</span>' : ''}` }))
+    ? [...S.users, ...(S.claude && S.claude.enabled && S.claude.found && !userByName('claude') ? [{ id: -1, name: 'claude', color: '#9a5cd0', ai: true }] : [])].filter((u) => u.name.toLowerCase().includes(w)).sort((x, y) => x.name.toLowerCase().startsWith(w) ? -1 : y.name.toLowerCase().startsWith(w) ? 1 : 0).slice(0, 6)
+      .map((u) => ({ insert: '@' + u.name, html: `${avatar(u, 'xs')}<b>${esc(u.name)}</b>${u.ai ? '<span class="muted">your Claude answers</span>' : u.id === S.me.id ? '<span class="muted">you</span>' : S.online.has(u.id) ? '<span class="on">● online</span>' : ''}` }))
     : S.topics.filter((t) => !t.archived && t.name.includes(w)).slice(0, 6).map((t) => ({ insert: '#' + t.name, html: `<span class="hash">#</span><b>${esc(t.name)}</b>${t.description ? `<span class="muted">${esc(t.description.slice(0, 40))}</span>` : ''}` }));
   if (!items.length) return closeSuggest();
   const form = ta.closest('form');
@@ -593,6 +631,8 @@ function renderTyping() {
     const el = $('[data-typing]', form); if (!el) continue;
     const k = form.dataset.composer === 'thread' ? (S.thread && typingKey(S.thread.root.topic_id, S.thread.root.id)) : typingKey(S.route.topicId, null);
     const names = [...((k && typers.get(k)) || new Map()).values()].map((x) => x.name);
+    const busy = [...claudeBusy].some((b) => { const [t, r] = b.split(':').map(Number); return form.dataset.composer === 'thread' ? S.thread && S.thread.root.id === r : t === S.route.topicId; });
+    if (busy) { el.innerHTML = '<span class="dots ai"><i></i><i></i><i></i></span><b>✦ Claude</b> is working on it…'; continue; }
     el.innerHTML = names.length ? `<span class="dots"><i></i><i></i><i></i></span><b>${esc(names.slice(0, 2).join(' and '))}${names.length > 2 ? ` and ${names.length - 2} more` : ''}</b> ${names.length > 1 ? 'are' : 'is'} typing…` : '';
   }
 }
@@ -917,13 +957,14 @@ function connectAiModal() {
   const ccCmd = `claude mcp add --transport http loft ${origin}/mcp --header "Authorization: Bearer ${S.token}" --header "X-Loft-TZ: ${tz}"`;
   const bridgeCfg = JSON.stringify({ mcpServers: { loft: { command: 'node', args: ['/ABSOLUTE/PATH/TO/loft-mcp.js'] } } }, null, 2);
   const code = (txt, shown = txt) => `<div class="code-block"><pre${shown.includes('\n') ? '' : ' class="wrap"'}>${esc(shown)}</pre><button class="copy" data-action="copy" data-text="${esc(txt)}">Copy</button></div>`;
-  refreshAiStatus();
+  refreshAiStatus(); refreshClaude();
   const connected = S.ai && S.ai.connected;
   openModal(`
     <h3>${connected ? '✦ AI connected' : `✦ Connect your AI to ${esc(S.config.workspace)}`}</h3>
     ${aiStatusHtml()}
     <div class="ai-hero">Claude (or any AI app that supports MCP) can work inside ${esc(S.config.workspace)} as <b>${esc(S.me.name)}</b>. Anything it writes is labelled <span class="ai-badge">✦ via AI</span>. The tools live on this server, so <b>you set this up once</b>: new features show up automatically when the server updates. Ask it to:
       <ul><li>Summarize a topic or catch you up on what you missed</li><li>Turn a messy discussion into a clean note</li><li>Pull ideas out of chat onto the Ideas board and organize them</li><li>Search across everything and answer questions</li><li>Manage the team calendar: schedule, move and clean up events</li></ul></div>
+    ${claudeLocalHtml()}
     <div class="step"><div class="num">A</div><div><h4>Claude app (desktop, web or mobile)</h4>
       ${isLocal ? '<p class="warn small">This server is running on your own computer, so the Claude app can’t reach it. Use B or C, or put the server online first.</p>' : ''}
       <p>In Claude, open <b>Settings → Connectors → Add custom connector</b>, name it <b>Loft</b>, and paste this URL:</p>
@@ -977,6 +1018,7 @@ document.addEventListener('click', async (e) => {
       case 'new-topic': return topicModal();
       case 'edit-topic': return topicModal(currentTopic());
       case 'connect-ai': return connectAiModal();
+      case 'claude-toggle': { const r = await DESKTOP.claudeEnable(el.checked); S.claude = { ...S.claude, enabled: r.enabled }; $('#claude-local').outerHTML = claudeLocalHtml(); return toast(r.enabled ? '✦ Claude will answer when you write @claude' : 'Claude answers are off'); }
       case 'forget-ai': await api('DELETE', `/api/me/ai/${el.dataset.id}`); return refreshAiStatus();
       case 'msg-menu': return msgMenu(el, id);
       case 'copy-link': { const m = findMsg(id); await navigator.clipboard.writeText(`${location.origin}/#/m/${m.id}`).catch(() => {}); return toast('Link copied'); }

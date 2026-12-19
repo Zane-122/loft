@@ -25,6 +25,7 @@
     "files": [
       "main.js",
       "updater.js",
+      "claude-runner.js",
       "preload.js",
       "setup.html",
       "setup.js",
