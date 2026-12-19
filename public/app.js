@@ -126,6 +126,8 @@ async function refreshClaude() {
   S.claude = await DESKTOP.claudeStatus().catch(() => null);
   if ($('#claude-local')) $('#claude-local').outerHTML = claudeLocalHtml();
 }
+const claudeTypingHtml = () => S.thread && claudeBusy.has(`${S.thread.root.topic_id}:${S.thread.root.id}`)
+  ? `<div class="msg claude-typing"><div class="avatar" style="background:var(--ai)">✦</div><div class="msg-main"><div class="msg-head"><span class="name">${esc(S.me.name)}'s Claude</span><span class="ai-badge">✦ via AI</span></div><div class="typing-bubble"><i></i><i></i><i></i></div></div></div>` : '';
 function claudeLocalHtml() {
   const c = S.claude;
   if (!DESKTOP || !DESKTOP.claudeStatus) return `<div id="claude-local" class="ai-local"><div><b>Talk to Claude right here in Loft</b></div><p class="muted small">Get the Loft desktop app, and you can write <code>@claude …</code> in any topic or thread and your own Claude answers there. No setup beyond signing in to Claude Code.</p></div>`;
@@ -140,12 +142,12 @@ async function askClaude(m) {
   if (claudeHandled.has(m.id)) return; claudeHandled.add(m.id);
   const root = m.parent_id || m.id; const busyKey = `${m.topic_id}:${root}`;
   claudeBusy.add(busyKey); renderTyping();
-  if (!m.parent_id && S.route.topicId === m.topic_id) openThread(m.id).catch(() => {});
+  if (!m.parent_id && S.route.topicId === m.topic_id) await openThread(m.id).catch(() => {}); else renderThreadMessages(true);
   const text = m.body.replace(/(^|[^\w])@claude\b[,:]?/gi, '$1').trim() || m.body;
   let res;
   try { res = await DESKTOP.claudeAsk({ token: S.token, text, topic: m.topic_name, messageId: m.id, parentId: m.parent_id || 0, author: S.me.name }); }
   catch (e) { res = { ok: false, error: e.message }; }
-  claudeBusy.delete(busyKey); renderTyping();
+  claudeBusy.delete(busyKey); renderTyping(); renderThreadMessages();
   if (!res.ok) return toast(`✦ ${res.error}`);
   try {
     const { message } = await api('POST', `/api/topics/${m.topic_id}/messages`, { body: res.text, parent_id: root }, { 'X-Loft-Client': 'mcp' });
@@ -660,7 +662,7 @@ function renderThreadMessages(forceBottom = false) {
   const box = $('#thread-messages'); if (!box || !S.thread) return;
   const nearBottom = forceBottom || box.scrollHeight - box.scrollTop - box.clientHeight < 140;
   const n = S.thread.replies.length;
-  box.innerHTML = messageHtml(S.thread.root, { ctx: 'thread' }) + `<div class="reply-divider">${n} ${n === 1 ? 'reply' : 'replies'}</div>` + messageListHtml(S.thread.replies, { ctx: 'thread', days: false });
+  box.innerHTML = messageHtml(S.thread.root, { ctx: 'thread' }) + `<div class="reply-divider">${n} ${n === 1 ? 'reply' : 'replies'}</div>` + messageListHtml(S.thread.replies, { ctx: 'thread', days: false }) + claudeTypingHtml();
   decorate(box);
   if (nearBottom) box.scrollTop = box.scrollHeight;
   const ta = $('textarea[data-edit]', box); if (ta) ta.focus();
