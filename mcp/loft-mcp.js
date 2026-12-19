@@ -17,7 +17,7 @@ const BAKED_TOKEN = "%%LOFT_TOKEN%%";
 const baked = (v) => (v.startsWith('%%') ? '' : v);
 const BASE = (process.env.LOFT_URL || baked(BAKED_URL) || 'http://localhost:4321').replace(/\/+$/, '');
 const TOKEN = process.env.LOFT_TOKEN || baked(BAKED_TOKEN);
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const STATUSES = ['new', 'exploring', 'doing', 'done', 'parked'];
 
 const log = (...a) => process.stderr.write(`[loft-mcp] ${a.join(' ')}\n`);
@@ -66,6 +66,50 @@ const fmtNoteLine = (n) => `- [note ${n.id}] "${n.title}"${n.topic_name ? ` in #
 const fmtIdea = (i) => `- [idea ${i.id}] (${i.status}) ${i.title}${i.topic_name ? ` · #${i.topic_name}` : ''} · ▲${i.voters.length}${i.voters.length ? ` (${i.voters.join(', ')})` : ''} · by ${i.created_by || 'unknown'}${i.source_message_id ? ` · from msg ${i.source_message_id}` : ''}${i.body ? `\n    ${i.body.replace(/\n+/g, ' ').slice(0, 300)}` : ''}`;
 
 // ------------------------------------------------------------------ tools
+// Calendar times: shown in this computer's timezone, with the offset, so the AI can reason about "tomorrow 3pm".
+const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time';
+function offsetStr(d) { const o = -d.getTimezoneOffset(); const a = Math.abs(o); return `UTC${o >= 0 ? '+' : '-'}${pad(Math.floor(a / 60))}:${pad(a % 60)}`; }
+const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const fmtDay = (d) => `${DOW[d.getDay()]} ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const nowLine = () => { const n = new Date(); return `Now: ${fmtDay(n)} ${pad(n.getHours())}:${pad(n.getMinutes())} (${TZ}, ${offsetStr(n)})`; };
+function fmtEvent(e) {
+  let when;
+  if (e.all_day) {
+    const s = new Date(e.start_date + 'T00:00:00'); const en = new Date(e.end_date + 'T00:00:00');
+    when = e.start_date === e.end_date ? `${fmtDay(s)} all day` : `${fmtDay(s)} → ${fmtDay(en)} all day`;
+  } else {
+    const s = new Date(e.start); const en = new Date(e.end);
+    const t = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    when = s.toDateString() === en.toDateString() ? `${fmtDay(s)} ${t(s)}–${t(en)}` : `${fmtDay(s)} ${t(s)} → ${fmtDay(en)} ${t(en)}`;
+  }
+  const bits = [e.topic_name ? `#${e.topic_name}` : '', e.location, e.attendees.length ? `with ${e.attendees.map((a) => a.name).join(', ')}` : '', e.via_ai ? 'AI-edited' : ''].filter(Boolean);
+  return `- [event ${e.id}] ${when} "${e.title}"${bits.length ? ' · ' + bits.join(' · ') : ''}${e.description ? `\n    ${e.description.replace(/\n+/g, ' ').slice(0, 300)}` : ''}`;
+}
+// Local "YYYY-MM-DD" or "YYYY-MM-DDTHH:MM" (no offset) → ISO with this computer's offset, so the server stores the right instant.
+function toIso(v, allDay) {
+  if (v == null || v === '') return undefined;
+  const s = String(v).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return allDay ? s : new Date(s + 'T00:00:00').toISOString();
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?$/.test(s)) return new Date(s.replace(' ', 'T')).toISOString();
+  return s; // already has Z or an offset
+}
+const WHEN_DESC = 'Local date/time like "2026-03-04T15:00" (read as this computer\'s timezone, see list_events "Now:"), or with an explicit offset like "2026-03-04T15:00:00-08:00". For all-day events use a date "2026-03-04".';
+const eventFields = {
+  title: { type: 'string' },
+  start: { type: 'string', description: WHEN_DESC },
+  end: { type: 'string', description: 'Same format as start. Optional: defaults to 1 hour after start (or the same day for all-day). For all-day events the end date is inclusive.' },
+  all_day: { type: 'boolean' },
+  location: { type: 'string', description: 'Room, address or video link' },
+  description: { type: 'string', description: 'Agenda, prep notes, links' },
+  topic: { type: 'string', description: 'Topic the event belongs to (optional)' },
+  attendees: { type: 'array', items: { type: 'string' }, description: 'Teammate names. Replaces the whole list on update.' },
+};
+const eventBody = (a) => ({
+  title: a.title, all_day: a.all_day, location: a.location, description: a.description, attendees: a.attendees,
+  start: toIso(a.start, a.all_day), end: toIso(a.end, a.all_day),
+  ...(a.topic !== undefined ? { topic: a.topic ? String(a.topic).replace(/^#/, '') : null } : {}),
+});
+
 const topicArg = { type: 'string', description: 'Topic name (e.g. "product" or "#product") or numeric id' };
 const RO = { readOnlyHint: true, openWorldHint: false };
 const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
@@ -264,6 +308,57 @@ const tools = [
     },
   },
   {
+    name: 'list_events',
+    description: 'List events on the team calendar. Always call this before scheduling, to see what exists, check for clashes and get the current date and timezone ("Now:" line).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        from: { type: 'string', description: 'Start of range, e.g. "2026-03-01" (default: now)' },
+        days: { type: 'number', description: 'How many days from "from" (default 14, max 366)' },
+        topic: { ...topicArg, description: 'Only events in this topic (optional)' },
+        attendee: { type: 'string', description: 'Only events this teammate is attending (optional)' },
+      },
+    },
+    annotations: RO,
+    async run({ from, days = 14, topic, attendee }) {
+      const start = from ? new Date(toIso(from, false)) : new Date();
+      const end = new Date(start.getTime() + Math.min(Math.max(Number(days) || 14, 1), 366) * 864e5);
+      const { events } = await api('GET', `/api/calendar${qs({ from: start.toISOString(), to: end.toISOString(), topic: topic && String(topic).replace(/^#/, ''), attendee })}`);
+      return `${nowLine()}\nEvents ${fmtDay(start)} → ${fmtDay(end)}${topic ? ` in #${String(topic).replace(/^#/, '')}` : ''}${attendee ? ` with ${attendee}` : ''}:\n${events.length ? events.map(fmtEvent).join('\n') : '(none)'}`;
+    },
+  },
+  {
+    name: 'create_event',
+    description: 'Add an event to the team calendar. Check list_events first for duplicates and clashes. Only create events the user asked for or confirmed.',
+    inputSchema: { type: 'object', required: ['title', 'start'], properties: eventFields },
+    annotations: WRITE,
+    async run(a) {
+      const { event } = await api('POST', '/api/calendar', eventBody(a));
+      return `Added:\n${fmtEvent(event)}`;
+    },
+  },
+  {
+    name: 'update_event',
+    description: 'Change an event: reschedule (start/end; moving start alone keeps the duration), rename, change location, topic, notes or attendees. Only pass the fields to change.',
+    inputSchema: { type: 'object', required: ['event_id'], properties: { event_id: { type: 'number' }, ...eventFields } },
+    annotations: WRITE,
+    async run({ event_id, ...a }) {
+      const { event } = await api('PATCH', `/api/calendar/${event_id}`, eventBody(a));
+      return `Updated:\n${fmtEvent(event)}`;
+    },
+  },
+  {
+    name: 'delete_event',
+    description: 'Delete an event from the team calendar. Confirm with the user first.',
+    inputSchema: { type: 'object', required: ['event_id'], properties: { event_id: { type: 'number' } } },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    async run({ event_id }) {
+      const { event } = await api('GET', `/api/calendar/${event_id}`);
+      await api('DELETE', `/api/calendar/${event_id}`);
+      return `Deleted [event ${event.id}] "${event.title}".`;
+    },
+  },
+  {
     name: 'pin_message',
     description: 'Pin (or unpin) a message, e.g. a decision or key link, so the team can find it in the Pinned tab.',
     inputSchema: { type: 'object', required: ['message_id'], properties: { message_id: { type: 'number' }, pinned: { type: 'boolean', description: 'Default true' } } },
@@ -315,6 +410,16 @@ Give me a short digest grouped by topic: what happened, anything that mentions m
 Read it with read_topic (hours=${hours}). Write Markdown with: Attendees (who spoke), Agenda/topics covered, Decisions, Action items as "- [ ] task — owner", Follow-ups.
 Then save it with create_note in that topic, titled "Notes: <short subject> (<date>)", and pin the most important decision message with pin_message if there is a clear one (ask first).`,
   },
+  {
+    name: 'schedule_from_chat',
+    description: 'Find meetings and deadlines agreed in chat and put them on the calendar',
+    arguments: [{ name: 'topic', description: 'Topic (optional, default: whole workspace)' }, { name: 'days', description: 'How many days of chat to scan (default 7)' }],
+    text: ({ topic, days = 7 }) => `Help keep the Loft calendar up to date${topic ? ` for #${String(topic).replace(/^#/, '')}` : ''}.
+1. list_events for the next 30 days${topic ? ` in that topic` : ''} (note the "Now:" line for today's date and timezone).
+2. Scan chat with get_activity (hours=${Number(days) * 24}${topic ? `, topic=${topic}` : ''}) for meetings, calls, launches and deadlines people agreed on.
+3. Propose a list: events to add (title, date/time, attendees, topic, source [msg id]), events whose time changed in chat, and any clashes. Mark anything ambiguous (no time, unclear date) instead of guessing.
+4. Ask me to confirm, then apply with create_event / update_event. Put the source [msg id] in each event's description.`,
+  },
 ];
 
 // ------------------------------------------------------------------ JSON-RPC over stdio
@@ -332,7 +437,7 @@ async function handle(msg) {
           protocolVersion: params.protocolVersion || '2025-06-18',
           capabilities: { tools: { listChanged: false }, prompts: { listChanged: false } },
           serverInfo: { name: 'loft', title: 'Loft', version: VERSION },
-          instructions: 'Loft is the team\'s chat + shared notes + ideas board. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked. Read before you write. Cite messages as [msg id]. Only post messages, edit notes or change ideas when the user asks; prefer update_note mode "append" over "replace".',
+          instructions: 'Loft is the team\'s chat + shared notes + ideas board. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked; the calendar holds team events (use list_events first to get today\'s date and timezone). Read before you write. Cite messages as [msg id]. Only post messages, edit notes, change ideas or calendar events when the user asks; prefer update_note mode "append" over "replace".',
         });
       case 'notifications/initialized':
       case 'notifications/cancelled':

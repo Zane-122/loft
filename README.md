@@ -88,6 +88,7 @@ Send the invite link. Teammates either open it in a browser, or install the desk
 | **Messages** | Markdown, @mentions, #topic links, reactions, edit (↑ edits your last one), delete, pin. |
 | **Message → Idea / Note** | 💡 turns a message into an idea card linked to its source. 📝 quotes it into a note. |
 | **Notes** | Shared Markdown docs with live autosave. If two edits clash you get a banner to resolve it. Clickable checklists. |
+| **Calendar** | A team calendar (📅 in the sidebar) plus a Calendar tab in each topic. Month view, a "next 14 days" list, all-day and timed events, attendees, location links. Events added or changed by AI are marked ✦. |
 | **Ideas board** | New → Exploring → Doing → Done / Parked. Drag cards between columns and upvote them. |
 | **Search** | ⌘K / Ctrl+K across messages, notes and ideas. |
 | **Urgent** | Tap 🚨 in the message box to mark a message urgent. It gets a red marker and badge. |
@@ -108,8 +109,10 @@ In the app, click **✦ Connect AI** and then **Download loft-mcp.js**. That cop
 claude mcp add loft -- node /full/path/to/loft-mcp.js
 ```
 
-**Tools:** `list_topics`, `read_topic`, `read_thread`, `get_activity`, `search`, `post_message`, `create_topic`, `list_notes`, `read_note`, `create_note`, `update_note`, `list_ideas`, `create_idea`, `update_idea`, `pin_message`
-**Prompts:** `summarize_topic`, `catch_me_up`, `organize_ideas`, `meeting_notes`
+**Tools:** `list_topics`, `read_topic`, `read_thread`, `get_activity`, `search`, `post_message`, `create_topic`, `list_notes`, `read_note`, `create_note`, `update_note`, `list_ideas`, `create_idea`, `update_idea`, `list_events`, `create_event`, `update_event`, `delete_event`, `pin_message`
+**Prompts:** `summarize_topic`, `catch_me_up`, `organize_ideas`, `meeting_notes`, `schedule_from_chat`
+
+Calendar times are read in the timezone of the computer running the MCP server, so "tomorrow at 3pm" means your 3pm. Anything the AI adds or changes is marked ✦ AI.
 
 Anything the AI writes is labelled **✦ via AI**.
 
@@ -118,7 +121,7 @@ Anything the AI writes is labelled **✦ via AI**.
 Each person can turn this on in **🤖 Away assistant** (bottom left): **Off**, **Urgent mentions only**, or **All mentions**, and optionally "only when I'm offline". When someone @mentions you and you're away, the server asks Claude to reply in that thread for you:
 
 - Every reply is labelled **🤖 away assistant** and starts with "*Name*'s away assistant — not *Name*". It's never presented as you.
-- It answers from what Loft knows about **you**: your messages from the last 90 days (all topics), older messages of yours that match the question, notes you wrote or edited, ideas you added, and your standing notes. It also reads the thread and topic for what's being asked. It's told never to commit you to anything or make decisions for you.
+- It answers from what Loft knows about **you**: your messages from the last 90 days (all topics), older messages of yours that match the question, notes you wrote or edited, ideas you added, events on the calendar you are attending (next 3 weeks), and your standing notes. It also reads the thread and topic for what's being asked. It's told never to commit you to anything or make decisions for you.
 - Every reply shows a **confidence score** (0–100%): high when you said it directly, medium for a reasonable inference from what you said, low for a guess.
 - Every reply ends with "⏳ Please wait for *Name* to come back and confirm before acting on this." 
 - "Urgent" means the sender tapped 🚨, or Claude judges it urgent (something broken, blocked, customer-facing or due today).

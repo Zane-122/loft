@@ -116,6 +116,23 @@ CREATE TABLE IF NOT EXISTS assistant_log (
   seen INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS cal_events (
+  id INTEGER PRIMARY KEY,
+  topic_id INTEGER REFERENCES topics(id) ON DELETE SET NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  location TEXT NOT NULL DEFAULT '',
+  start_at INTEGER NOT NULL,
+  end_at INTEGER NOT NULL,
+  all_day INTEGER NOT NULL DEFAULT 0,
+  attendees TEXT NOT NULL DEFAULT '[]',
+  via_ai INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cal_events_time ON cal_events(start_at, end_at);
 CREATE INDEX IF NOT EXISTS idx_assistant_log_user ON assistant_log(user_id, created_at);
 `);
 // Columns added after v1.0: guarded so existing databases upgrade in place.
@@ -280,8 +297,9 @@ function topicRows(userId) {
     (SELECT COUNT(*) FROM messages m WHERE m.topic_id = t.id AND m.parent_id IS NULL AND m.user_id != ?
        AND m.id > COALESCE((SELECT last_read_id FROM reads r WHERE r.user_id = ? AND r.topic_id = t.id), 0)) AS unread,
     (SELECT COUNT(*) FROM notes n WHERE n.topic_id = t.id) AS note_count,
-    (SELECT COUNT(*) FROM ideas i WHERE i.topic_id = t.id AND i.status NOT IN ('done','parked')) AS open_ideas
-    FROM topics t ORDER BY t.archived, t.name`).all(userId, userId)
+    (SELECT COUNT(*) FROM ideas i WHERE i.topic_id = t.id AND i.status NOT IN ('done','parked')) AS open_ideas,
+    (SELECT COUNT(*) FROM cal_events e WHERE e.topic_id = t.id AND e.end_at >= ? AND e.start_at < ?) AS upcoming_events
+    FROM topics t ORDER BY t.archived, t.name`).all(userId, userId, now(), now() + 7 * 86_400_000)
     .map((t) => ({ ...t, archived: !!t.archived }));
 }
 const topicOut = (id) => {
@@ -580,6 +598,121 @@ route('DELETE', '/api/ideas/:id', ({ params }) => {
   const cur = getIdea(params.id);
   q('DELETE FROM ideas WHERE id = ?').run(cur.id);
   broadcast('idea.deleted', { id: cur.id });
+  return { ok: true };
+});
+
+// Calendar (shared team calendar; each event can belong to a topic)
+const EVENT_SELECT = `SELECT e.*, t.name AS topic_name, cu.name AS created_by_name, uu.name AS updated_by_name
+  FROM cal_events e LEFT JOIN topics t ON t.id = e.topic_id LEFT JOIN users cu ON cu.id = e.created_by LEFT JOIN users uu ON uu.id = e.updated_by`;
+const DAY = 86_400_000;
+const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
+function eventOut(e) {
+  const ids = JSON.parse(e.attendees || '[]');
+  const people = ids.length ? q(`SELECT id, name, color FROM users WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids) : [];
+  return {
+    id: e.id, title: e.title, description: e.description, location: e.location,
+    topic_id: e.topic_id, topic_name: e.topic_name, all_day: !!e.all_day,
+    start: new Date(e.start_at).toISOString(), end: new Date(e.end_at).toISOString(),
+    ...(e.all_day ? { start_date: isoDay(e.start_at), end_date: isoDay(e.end_at - 1) } : {}),
+    attendees: ids.map((id) => people.find((p) => p.id === id)).filter(Boolean),
+    via_ai: !!e.via_ai, created_by: e.created_by_name, updated_by: e.updated_by_name, created_at: e.created_at, updated_at: e.updated_at,
+  };
+}
+const getEvent = (id) => {
+  const e = q(`${EVENT_SELECT} WHERE e.id = ?`).get(Number(id));
+  if (!e) fail(404, `Event not found: ${id}`);
+  return eventOut(e);
+};
+// Accepts ISO 8601 ("2026-03-04T15:00:00-08:00"), a plain date ("2026-03-04") or epoch ms.
+function parseWhen(v, field) {
+  if (v == null || v === '') return null;
+  if (typeof v === 'number' || /^\d{10,}$/.test(String(v))) return Number(v);
+  const s = String(v).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return Date.parse(s + 'T00:00:00Z');
+  const t = Date.parse(s);
+  if (Number.isNaN(t)) fail(400, `${field} must be an ISO date/time like 2026-03-04T15:00:00-08:00 or a date like 2026-03-04`);
+  return t;
+}
+function resolveAttendees(list) {
+  if (list == null) return null;
+  if (!Array.isArray(list)) fail(400, 'attendees must be a list of names or user ids');
+  const ids = [];
+  for (const a of list.slice(0, 50)) {
+    const u = typeof a === 'number' || /^\d+$/.test(String(a)) ? q('SELECT id FROM users WHERE id = ?').get(Number(a))
+      : q('SELECT id FROM users WHERE name = ? COLLATE NOCASE').get(String(a).replace(/^@/, '').trim());
+    if (!u) fail(400, `No teammate called ${a}`);
+    if (!ids.includes(u.id)) ids.push(u.id);
+  }
+  return ids;
+}
+// Works out start/end for create and update. All-day events cover whole UTC days [start, end).
+function eventTimes(body, cur) {
+  const allDay = body.all_day != null ? !!body.all_day : cur ? cur.all_day : false;
+  let start = parseWhen(body.start, 'start'); let end = parseWhen(body.end, 'end');
+  if (start == null) { if (!cur) fail(400, 'start is required'); start = Date.parse(cur.start); }
+  if (end == null) {
+    if (cur && body.start == null) end = Date.parse(cur.end);
+    else if (cur && body.start != null) end = start + (Date.parse(cur.end) - Date.parse(cur.start));
+    else end = start + (allDay ? DAY : 60 * 60_000);
+  }
+  if (allDay) {
+    start = Math.floor(start / DAY) * DAY;
+    // A plain end date is inclusive for people ("Mar 4 to Mar 6"), so cover through the end of that day.
+    end = Math.max(start + DAY, Math.ceil((typeof body.end === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.end) ? end + DAY : end) / DAY) * DAY);
+  }
+  if (end < start) fail(400, 'end must be after start');
+  if (end - start > 366 * DAY) fail(400, 'Events can be at most a year long');
+  return { start, end, allDay };
+}
+route('GET', '/api/calendar', ({ query }) => {
+  const from = parseWhen(query.get('from'), 'from') ?? now() - DAY;
+  const to = parseWhen(query.get('to'), 'to') ?? from + 31 * DAY;
+  if (to - from > 400 * DAY) fail(400, 'Range is too long (max about a year)');
+  const t = resolveTopic(query.get('topic'), { optional: true });
+  const where = ['e.start_at < ?', 'e.end_at > ?']; const args = [to, from];
+  if (t) { where.push('e.topic_id = ?'); args.push(t.id); }
+  let rows = q(`${EVENT_SELECT} WHERE ${where.join(' AND ')} ORDER BY e.start_at LIMIT 1000`).all(...args).map(eventOut);
+  const who = query.get('attendee');
+  if (who) { const [id] = resolveAttendees([who]); rows = rows.filter((e) => e.attendees.some((a) => a.id === id)); }
+  return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), events: rows };
+});
+route('GET', '/api/calendar/:id', ({ params }) => ({ event: getEvent(params.id) }));
+route('POST', '/api/calendar', ({ user, body, viaAi }) => {
+  const title = str(body.title, 200, 'title', { required: true });
+  const { start, end, allDay } = eventTimes(body, null);
+  const t = resolveTopic(body.topic ?? body.topic_id, { optional: true });
+  const attendees = resolveAttendees(body.attendees) || [];
+  const ts = now();
+  const id = q(`INSERT INTO cal_events (topic_id, title, description, location, start_at, end_at, all_day, attendees, via_ai, created_by, updated_by, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(t ? t.id : null, title, str(body.description, 5000, 'description') || '', str(body.location, 300, 'location') || '',
+    start, end, allDay ? 1 : 0, JSON.stringify(attendees), viaAi ? 1 : 0, user.id, user.id, ts, ts).lastInsertRowid;
+  const event = getEvent(id);
+  broadcast('calendar.changed', { event });
+  if (t) broadcast('topic.changed', {});
+  return { event };
+});
+route('PATCH', '/api/calendar/:id', ({ params, user, body, viaAi }) => {
+  const cur = getEvent(params.id);
+  const { start, end, allDay } = eventTimes(body, cur);
+  const title = body.title != null ? str(body.title, 200, 'title', { required: true }) : cur.title;
+  const description = body.description != null ? str(body.description, 5000, 'description') : cur.description;
+  const location = body.location != null ? str(body.location, 300, 'location') : cur.location;
+  let topicId = cur.topic_id;
+  if (body.topic !== undefined || body.topic_id !== undefined) { const t = resolveTopic(body.topic ?? body.topic_id, { optional: true }); topicId = t ? t.id : null; }
+  const attendees = resolveAttendees(body.attendees) || cur.attendees.map((a) => a.id);
+  q(`UPDATE cal_events SET title = ?, description = ?, location = ?, start_at = ?, end_at = ?, all_day = ?, attendees = ?, topic_id = ?, updated_by = ?, updated_at = ?,
+     via_ai = CASE WHEN ? THEN 1 ELSE via_ai END WHERE id = ?`)
+    .run(title, description, location, start, end, allDay ? 1 : 0, JSON.stringify(attendees), topicId, user.id, now(), viaAi ? 1 : 0, cur.id);
+  const event = getEvent(cur.id);
+  broadcast('calendar.changed', { event });
+  broadcast('topic.changed', {});
+  return { event };
+});
+route('DELETE', '/api/calendar/:id', ({ params }) => {
+  const e = getEvent(params.id);
+  q('DELETE FROM cal_events WHERE id = ?').run(e.id);
+  broadcast('calendar.deleted', { id: e.id, topic_id: e.topic_id });
+  if (e.topic_id) broadcast('topic.changed', {});
   return { ok: true };
 });
 

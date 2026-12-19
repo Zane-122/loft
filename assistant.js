@@ -13,6 +13,7 @@ const MODEL = process.env.LOFT_AI_MODEL || 'claude-opus-5-5';
 const DAILY_CAP = Math.max(1, Number(process.env.LOFT_AI_DAILY_CAP) || 20);
 const STUB = process.env.LOFT_AI_STUB === '1';
 const MODES = ['off', 'urgent', 'all'];
+const DAY = 86_400_000;
 const MENTION_RE = /(^|[^\w&])@([\p{L}\p{N}._-]+)/gu;
 
 const SYSTEM = `You are the away-assistant for one member of a small startup team, inside their team chat app (Loft).
@@ -166,12 +167,16 @@ export function createAssistant({ q, now, getMessage, hydrateMessages, MSG_SELEC
     }
     const theirNotes = q(`${NOTE_SELECT} WHERE n.created_by = ? OR n.updated_by = ? ORDER BY n.updated_at DESC LIMIT 10`).all(user.id, user.id);
     const theirIdeas = q(`SELECT i.title, i.status, i.body, t.name AS topic_name FROM ideas i LEFT JOIN topics t ON t.id = i.topic_id WHERE i.created_by = ? ORDER BY i.updated_at DESC LIMIT 20`).all(user.id);
+    const events = q(`SELECT title, start_at, end_at, all_day, location, attendees FROM cal_events WHERE end_at > ? AND start_at < ? ORDER BY start_at LIMIT 200`)
+      .all(now() - DAY, now() + 21 * DAY).filter((e) => JSON.parse(e.attendees || '[]').includes(user.id));
+    const evText = (e) => `- ${e.all_day ? `${day(e.start_at)} to ${day(e.end_at - 1)} (all day)` : `${new Date(e.start_at).toISOString().slice(0, 16).replace('T', ' ')} to ${new Date(e.end_at).toISOString().slice(11, 16)} UTC`}: ${e.title}${e.location ? ` (${e.location})` : ''}`;
     const noteText = (n) => `### ${n.title} (#${n.topic_name || 'no topic'}, updated ${day(n.updated_at)} by ${n.updated_by_name || '?'})\n${n.body.slice(0, 3000)}`;
     const about = [
       `# About ${user.name}`,
       s.notes ? `## ${user.name}'s standing instructions\n${s.notes}` : '',
       `## Older messages by ${user.name} that mention words from the question\n${related.map((m) => `#${m.topic_name} ${line(m)}`).join('\n') || '(none)'}`,
       `## ${user.name}'s recent messages (last 90 days, all topics)\n${recent.map((m) => `#${m.topic_name} ${line(m)}`).join('\n') || '(none)'}`,
+      `## ${user.name}'s calendar, next 3 weeks (times in UTC)\n${events.map(evText).join('\n') || '(nothing scheduled)'}`,
       `## Notes ${user.name} wrote or edited\n${theirNotes.map(noteText).join('\n\n') || '(none)'}`,
       `## Ideas ${user.name} added\n${theirIdeas.map((i) => `- [${i.status}] ${i.title}${i.topic_name ? ' (#' + i.topic_name + ')' : ''}${i.body ? ': ' + i.body.slice(0, 200) : ''}`).join('\n') || '(none)'}`,
     ].filter(Boolean).join('\n\n').slice(0, 70_000);

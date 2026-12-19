@@ -224,6 +224,9 @@ function handleEvent(ev) {
       if (inView) upsert(S.ideas, ev.idea); else S.ideas = S.ideas.filter((x) => x.id !== ev.idea.id);
       renderBoard(); refreshTopics(); break;
     }
+    case 'calendar.changed': case 'calendar.deleted':
+      if (S.route.tab === 'calendar') reloadCalendar();
+      break;
     case 'idea.deleted': S.ideas = S.ideas.filter((x) => x.id !== ev.id); renderBoard(); refreshTopics(); break;
   }
 }
@@ -232,7 +235,7 @@ function handleEvent(ev) {
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
   if (parts[0] === 't' && parts[1]) return { topic: parts[1].toLowerCase(), tab: parts[2] || 'chat', noteId: parts[3] ? Number(parts[3]) : null };
-  if (['notes', 'ideas', 'pins'].includes(parts[0])) return { topic: null, tab: parts[0], noteId: parts[1] ? Number(parts[1]) : null };
+  if (['notes', 'ideas', 'pins', 'calendar'].includes(parts[0])) return { topic: null, tab: parts[0], noteId: parts[1] ? Number(parts[1]) : null };
   return null;
 }
 const topicHref = (t, tab = '') => `#/t/${encodeURIComponent(t.name)}${tab && tab !== 'chat' ? '/' + tab : ''}`;
@@ -258,6 +261,7 @@ async function onRoute() {
     else if (r.tab === 'notes') { if (!sameView) await loadNotes(); selectNote(r.noteId); }
     else if (r.tab === 'ideas') { if (!sameView) await loadIdeas(); }
     else if (r.tab === 'pins') { if (!sameView) await loadPins(); }
+    else if (r.tab === 'calendar') { if (!sameView) await loadCalendar(); }
   } catch (e) { fail(e); }
 }
 // After a reconnect, force the current view to reload (events may have been missed).
@@ -302,11 +306,11 @@ function renderTeam() {
 function renderHeader() {
   const t = currentTopic(); const tab = S.route.tab;
   if (!t) {
-    const title = { notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages' }[tab] || '';
+    const title = { notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar' }[tab] || '';
     $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><h2>${title}</h2><span class="desc" style="cursor:default">Across every topic</span></div>`;
     return;
   }
-  const tabs = [['chat', 'Chat', ''], ['notes', 'Notes', t.note_count], ['ideas', 'Ideas', t.open_ideas], ['pins', 'Pinned', '']];
+  const tabs = [['chat', 'Chat', ''], ['notes', 'Notes', t.note_count], ['ideas', 'Ideas', t.open_ideas], ['calendar', 'Calendar', t.upcoming_events], ['pins', 'Pinned', '']];
   $('#main-header').innerHTML = `
     <div class="main-title">
       <h2>#${esc(t.name)}</h2>
@@ -613,6 +617,133 @@ function ideaModal(idea = null, defaults = {}) {
   m.title.focus();
 }
 
+// ------------------------------------------------------------------ calendar
+const pad2 = (n) => String(n).padStart(2, '0');
+const localDay = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const localTime = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+const addDays = (dayStr, n) => { const d = new Date(dayStr + 'T00:00:00'); d.setDate(d.getDate() + n); return localDay(d); };
+// The local days an event covers. All-day events are stored as whole UTC days, so use their dates as-is.
+function eventDays(e) {
+  if (e.all_day) { const out = []; for (let d = e.start_date; d <= e.end_date && out.length < 400; d = addDays(d, 1)) out.push(d); return out; }
+  const out = []; const end = new Date(Date.parse(e.end) - 1);
+  for (let d = localDay(new Date(e.start)); d <= localDay(end) && out.length < 400; d = addDays(d, 1)) out.push(d);
+  return out;
+}
+const eventTimeLabel = (e) => e.all_day ? 'All day' : `${timeLabel(Date.parse(e.start))}–${timeLabel(Date.parse(e.end))}`;
+
+async function loadCalendar() {
+  if (!S.cal) { const n = new Date(); S.cal = { month: new Date(n.getFullYear(), n.getMonth(), 1), events: [], upcoming: [] }; }
+  $('#main-body').innerHTML = `<div class="cal-wrap"><div class="cal-main" id="cal-main"><div class="empty">Loading…</div></div><aside class="cal-side" id="cal-side"></aside></div>`;
+  await reloadCalendar.now();
+}
+function calGrid() {
+  const m = S.cal.month; const first = new Date(m); first.setDate(1 - m.getDay()); // weeks start on Sunday
+  return Array.from({ length: 42 }, (_, i) => { const d = new Date(first); d.setDate(first.getDate() + i); return d; });
+}
+const reloadCalendar = Object.assign(debounce(() => reloadCalendar.now().catch(fail), 150), {
+  now: async () => {
+    const t = currentTopic(); const grid = calGrid();
+    const end = new Date(grid[41]); end.setDate(end.getDate() + 1);
+    const tq = t ? `&topic=${t.id}` : '';
+    const [month, upcoming] = await Promise.all([
+      api('GET', `/api/calendar?from=${encodeURIComponent(grid[0].toISOString())}&to=${encodeURIComponent(end.toISOString())}${tq}`),
+      api('GET', `/api/calendar?from=${encodeURIComponent(new Date().toISOString())}&to=${encodeURIComponent(new Date(Date.now() + 14 * 864e5).toISOString())}${tq}`),
+    ]);
+    S.cal.events = month.events; S.cal.upcoming = upcoming.events;
+    renderCalendar();
+  },
+});
+function renderCalendar() {
+  const box = $('#cal-main'); if (!box) return;
+  const t = currentTopic(); const today = localDay(new Date()); const m = S.cal.month;
+  const byDay = new Map();
+  for (const e of S.cal.events) for (const d of eventDays(e)) { if (!byDay.has(d)) byDay.set(d, []); byDay.get(d).push(e); }
+  for (const list of byDay.values()) list.sort((a, b) => (b.all_day - a.all_day) || a.start.localeCompare(b.start));
+  const chip = (e) => `<button class="cal-ev ${e.all_day ? 'allday' : ''}" data-action="cal-open" data-id="${e.id}" title="${esc(e.title)} · ${eventTimeLabel(e)}">${e.via_ai ? '<span class="ai-dot" title="Added or changed by AI">✦ </span>' : ''}${esc(e.title)}${e.all_day ? '' : `<span class="tm">${timeLabel(Date.parse(e.start))}</span>`}</button>`;
+  box.innerHTML = `
+    <div class="cal-bar">
+      <button class="btn sm" data-action="cal-nav" data-d="-1" title="Previous month">‹</button>
+      <button class="btn sm" data-action="cal-nav" data-d="0">Today</button>
+      <button class="btn sm" data-action="cal-nav" data-d="1" title="Next month">›</button>
+      <h3>${m.toLocaleDateString([], { month: 'long', year: 'numeric' })}</h3>
+      <span class="spacer"></span>
+      <button class="btn ghost sm" data-action="cal-ai-hint" title="Let Claude manage this calendar">✦ Ask AI</button>
+      <button class="btn primary sm" data-action="cal-new">＋ New event</button>
+    </div>
+    <div class="cal-grid">
+      ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="cal-dow">${d}</div>`).join('')}
+      ${calGrid().map((d) => { const k = localDay(d); const evs = byDay.get(k) || [];
+        return `<div class="cal-cell ${d.getMonth() !== m.getMonth() ? 'other' : ''} ${k === today ? 'today' : ''}" data-action="cal-day" data-day="${k}">
+          <div class="cal-num">${d.getDate()}</div>${evs.slice(0, 3).map(chip).join('')}${evs.length > 3 ? `<button class="cal-more" data-action="cal-day-list" data-day="${k}">+${evs.length - 3} more</button>` : ''}</div>`; }).join('')}
+    </div>`;
+  const side = $('#cal-side');
+  let last = '';
+  side.innerHTML = `<h4>Next 14 days${t ? ` in #${esc(t.name)}` : ''}</h4>` + (S.cal.upcoming.length ? S.cal.upcoming.map((e) => {
+    const d = e.all_day ? e.start_date : localDay(new Date(e.start));
+    const head = d !== last ? `<div class="cal-up-day">${new Date(d + 'T00:00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}</div>` : '';
+    last = d;
+    return `${head}<button class="cal-up" data-action="cal-open" data-id="${e.id}"><span class="t">${esc(e.title)}${e.via_ai ? ' <span class="ai-badge">✦ AI</span>' : ''}</span>
+      <span class="meta">${eventTimeLabel(e)}${e.location ? ' · ' + esc(e.location) : ''}${!t && e.topic_name ? ' · #' + esc(e.topic_name) : ''}</span>
+      ${e.attendees.length ? `<span class="who">${e.attendees.map((a) => avatar(a, 'xs')).join('')}</span>` : ''}</button>`;
+  }).join('') : '<p class="muted small">Nothing scheduled. Click a day to add an event, or ask your AI to.</p>');
+}
+function findEvent(id) { id = Number(id); return S.cal.events.find((e) => e.id === id) || S.cal.upcoming.find((e) => e.id === id); }
+function eventModal(ev = null, day = null) {
+  const now = new Date(); now.setMinutes(0, 0, 0); now.setHours(now.getHours() + 1);
+  const startD = ev ? (ev.all_day ? ev.start_date : localDay(new Date(ev.start))) : (day || localDay(now));
+  const endD = ev ? (ev.all_day ? ev.end_date : localDay(new Date(ev.end))) : startD;
+  const startT = ev && !ev.all_day ? localTime(new Date(ev.start)) : localTime(now);
+  const endT = ev && !ev.all_day ? localTime(new Date(ev.end)) : localTime(new Date(now.getTime() + 36e5));
+  const allDay = ev ? ev.all_day : false;
+  const going = new Set(ev ? ev.attendees.map((a) => a.id) : [S.me.id]);
+  const topicId = ev ? ev.topic_id : S.route.topicId;
+  const m = openModal(`
+    <h3>${ev ? 'Event' : 'New event'} ${ev && ev.via_ai ? '<span class="ai-badge" title="Created or last changed by an AI assistant">✦ AI</span>' : ''}</h3>
+    <label>Title<input name="title" maxlength="200" required placeholder="e.g. Investor call"></label>
+    <label class="check"><input type="checkbox" name="allday" ${allDay ? 'checked' : ''}> All day</label>
+    <div class="row cal-when">
+      <label>Starts<input type="date" name="sd" value="${startD}" required></label>
+      <label class="timed">&nbsp;<input type="time" name="st" value="${startT}"></label>
+      <label>Ends<input type="date" name="ed" value="${endD}" required></label>
+      <label class="timed">&nbsp;<input type="time" name="et" value="${endT}"></label>
+    </div>
+    <div class="row">
+      <label style="flex:1">Location / link<input name="location" maxlength="300" placeholder="Zoom link, room, address…"></label>
+      <label style="flex:1">Topic<select name="topic"><option value="">No topic</option>${S.topics.map((t) => `<option value="${t.id}" ${t.id === topicId ? 'selected' : ''}>#${esc(t.name)}</option>`).join('')}</select></label>
+    </div>
+    <div><div class="small" style="margin-bottom:4px">Who's going</div><div class="cal-people">${S.users.map((u) => `<label class="person"><input type="checkbox" name="who" value="${u.id}" ${going.has(u.id) ? 'checked' : ''}>${avatar(u, 'xs')}${esc(u.name)}</label>`).join('')}</div></div>
+    <label>Notes<textarea name="description" maxlength="5000" placeholder="Agenda, prep, links…"></textarea></label>
+    ${ev ? `<div class="muted small">Added by ${esc(ev.created_by || 'someone')}${ev.updated_by && ev.updated_by !== ev.created_by ? ` · last edited by ${esc(ev.updated_by)}` : ''} · ${ago(ev.updated_at)}</div>` : ''}
+    <div class="actions">${ev ? '<button type="button" class="btn danger left" data-del>Delete</button>' : ''}<button type="button" class="btn" data-close>Cancel</button><button class="btn primary">${ev ? 'Save' : 'Add event'}</button></div>`, { form: true });
+  m.title.value = ev ? ev.title : ''; m.location.value = ev ? ev.location : ''; m.description.value = ev ? ev.description : '';
+  const sync = () => $$('.timed', m).forEach((el) => { el.hidden = m.allday.checked; });
+  m.allday.onchange = sync; sync();
+  m.sd.onchange = () => { if (m.ed.value < m.sd.value) m.ed.value = m.sd.value; };
+  m.onsubmit = async (e) => {
+    e.preventDefault();
+    const all = m.allday.checked;
+    const payload = {
+      title: m.title.value, all_day: all, location: m.location.value, description: m.description.value, topic: m.topic.value || null,
+      attendees: $$('input[name=who]:checked', m).map((x) => Number(x.value)),
+      start: all ? m.sd.value : new Date(`${m.sd.value}T${m.st.value || '09:00'}`).toISOString(),
+      end: all ? m.ed.value : new Date(`${m.ed.value}T${m.et.value || '10:00'}`).toISOString(),
+    };
+    try {
+      if (ev) await api('PATCH', `/api/calendar/${ev.id}`, payload); else await api('POST', '/api/calendar', payload);
+      closeModal(); toast(ev ? 'Event saved' : 'Event added'); reloadCalendar();
+    } catch (err) { fail(err); }
+  };
+  const del = $('[data-del]', m);
+  if (del) del.onclick = async () => { if (confirm(`Delete “${ev.title}”?`)) { await api('DELETE', `/api/calendar/${ev.id}`).catch(fail); closeModal(); reloadCalendar(); } };
+  m.title.focus();
+}
+function dayListModal(day) {
+  const evs = S.cal.events.filter((e) => eventDays(e).includes(day));
+  openModal(`<h3>${new Date(day + 'T00:00:00').toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}</h3>
+    ${evs.map((e) => `<button class="cal-up" data-action="cal-open" data-id="${e.id}"><span class="t">${esc(e.title)}</span><span class="meta">${eventTimeLabel(e)}</span></button>`).join('')}
+    <div class="actions"><button class="btn" data-action="cal-day" data-day="${day}">＋ Add event</button><button class="btn" data-close>Close</button></div>`);
+}
+
 // ------------------------------------------------------------------ pins
 async function loadPins(silent = false) {
   const t = currentTopic();
@@ -721,7 +852,7 @@ function connectAiModal() {
   openModal(`
     <h3>✦ Connect your AI to ${esc(S.config.workspace)}</h3>
     <div class="ai-hero">The Loft MCP server lets Claude (or any AI app that supports MCP) work inside your workspace as <b>${esc(S.me.name)}</b>. Anything it posts is labelled <span class="ai-badge">✦ via AI</span>. Ask it to:
-      <ul><li>Summarize a topic or catch you up on what you missed</li><li>Turn a messy discussion into a clean note</li><li>Pull ideas out of chat onto the Ideas board and organize them</li><li>Search across everything and answer questions</li></ul></div>
+      <ul><li>Summarize a topic or catch you up on what you missed</li><li>Turn a messy discussion into a clean note</li><li>Pull ideas out of chat onto the Ideas board and organize them</li><li>Search across everything and answer questions</li><li>Manage the team calendar: schedule, move and clean up events</li></ul></div>
     <div class="step"><div class="num">1</div><div><h4>Download the MCP server</h4><p>One small file. It needs <a href="https://nodejs.org" target="_blank" rel="noopener">Node.js 18+</a>. Your sign-in key is built in, so keep the file private.</p>
       <button class="btn primary" data-action="download-mcp">⬇ Download loft-mcp.js</button></div></div>
     <div class="step"><div class="num">2</div><div><h4>Add it to your AI app</h4>
@@ -730,7 +861,7 @@ function connectAiModal() {
       <p style="margin-top:10px"><b>Any other MCP client</b>: command <code>node</code>, argument the file path. Prefer not to bake in the key? Use the <a href="/mcp/loft-mcp.js">plain copy</a> with env vars:</p>${code(envCfg)}
     </div></div>
     <div class="step"><div class="num">3</div><div><h4>Try asking</h4>
-      <p>“Summarize #product from the last 3 days and save it as a note.”<br>“What did I miss in Loft today?”<br>“Find every idea we've discussed about pricing and put them on the ideas board.”<br>“Organize the ideas board: merge duplicates and suggest what to do next.”</p></div></div>
+      <p>“Summarize #product from the last 3 days and save it as a note.”<br>“What did I miss in Loft today?”<br>“Find every idea we've discussed about pricing and put them on the ideas board.”<br>“Organize the ideas board: merge duplicates and suggest what to do next.”<br>“Put the launch review we agreed on in #product on the calendar, and check for clashes next week.”</p></div></div>
     <div class="step"><div class="num">🔑</div><div><h4>Your sign-in key</h4><p>Use it to sign in on another device, or as <code>LOFT_TOKEN</code>.</p>
       <div class="row"><span class="secret" id="secret">••••••••••••••••••••••••</span><button class="btn sm" data-action="reveal-key">Show</button><button class="btn sm" data-action="copy" data-text="${esc(S.token)}">Copy</button></div></div></div>
     <div class="actions"><button class="btn" data-close>Done</button></div>`, { cls: 'wide' });
@@ -771,6 +902,21 @@ document.addEventListener('click', async (e) => {
       case 'new-topic': return topicModal();
       case 'edit-topic': return topicModal(currentTopic());
       case 'connect-ai': return connectAiModal();
+      case 'cal-nav': {
+        const d = Number(el.dataset.d); const n = new Date();
+        S.cal.month = d === 0 ? new Date(n.getFullYear(), n.getMonth(), 1) : new Date(S.cal.month.getFullYear(), S.cal.month.getMonth() + d, 1);
+        return reloadCalendar.now();
+      }
+      case 'cal-new': return eventModal();
+      case 'cal-day': if (e.target.closest('.cal-ev, .cal-more')) return; return eventModal(null, el.dataset.day);
+      case 'cal-day-list': return dayListModal(el.dataset.day);
+      case 'cal-open': { const ev = findEvent(el.dataset.id) || (await api('GET', `/api/calendar/${el.dataset.id}`)).event; return eventModal(ev); }
+      case 'cal-ai-hint': {
+        const t = currentTopic();
+        const p = `Using Loft, look at ${t ? `#${t.name}` : 'our team calendar'} for the next two weeks. Schedule anything we agreed in chat that isn't on the calendar yet, and flag clashes.`;
+        await navigator.clipboard.writeText(p).catch(() => {});
+        return toast('Prompt copied. Paste it into Claude (needs Connect AI set up).');
+      }
       case 'assistant': return assistantModal();
       case 'toggle-urgent': el.classList.toggle('on'); el.setAttribute('aria-pressed', el.classList.contains('on')); $('textarea', el.closest('form')).focus(); return;
       case 'assistant-seen': await api('POST', '/api/me/assistant/seen'); closeModal(); return;
