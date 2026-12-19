@@ -10,7 +10,7 @@ Chat, shared notes and an ideas board for a small team. It comes as a **desktop 
  Claude via loft-mcp.js ──────┘     messages · notes · ideas · live updates
 ```
 
-Your team shares **one Loft server** on the internet. Everyone installs the desktop app from this repo's Releases page, pastes the team's invite link, and they're in, from anywhere.
+Your team shares **one Loft server** on the internet. Everyone installs the desktop app from this repo's [Releases page](https://github.com/Zane-122/loft/releases/latest), pastes the team's invite link, and they're in, from anywhere.
 
 ---
 
@@ -41,16 +41,15 @@ Once it's running, open it in a browser, join, and click **＋ Invite teammates*
 ## 2. Publish the desktop app on GitHub
 
 1. Create a GitHub repo and push this folder to it.
-2. In `desktop/package.json`, replace `OWNER` in `homepage` with your GitHub username.
-3. Tag a release:
+2. Tag a release:
    ```bash
    git tag v1.0.0
    ```
    ```bash
    git push origin v1.0.0
    ```
-4. GitHub Actions (`.github/workflows/release.yml`) builds `Loft-…-mac-universal.dmg`, `Loft-…-win-*.exe`, `.AppImage` and `.deb`, and attaches them to a Release. It takes about 10 minutes.
-5. Optional: on the server, set `LOFT_DOWNLOAD_URL=https://github.com/<you>/<repo>/releases/latest` so the invite dialog links to the downloads.
+3. GitHub Actions (`.github/workflows/release.yml`) builds `Loft-…-mac-universal.dmg`, `Loft-…-win-*.exe`, `.AppImage` and `.deb`, and attaches them to a Release. It takes about 10 minutes.
+4. Optional: on the server, set `LOFT_DOWNLOAD_URL=https://github.com/Zane-122/loft/releases/latest` so the invite dialog links to the downloads.
 
 > **Unsigned builds:** without paid Apple/Microsoft code-signing certificates, people see a warning on first launch.
 > **Mac:** right-click Loft.app, choose **Open**, then **Open** again. If macOS says the app is "damaged", run `xattr -cr /Applications/Loft.app`.
