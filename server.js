@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { createAssistant } from './assistant.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4321);
@@ -98,7 +99,29 @@ CREATE TABLE IF NOT EXISTS idea_votes (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   PRIMARY KEY (idea_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS assistant_settings (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  mode TEXT NOT NULL DEFAULT 'off',
+  only_when_away INTEGER NOT NULL DEFAULT 1,
+  notes TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS assistant_log (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  trigger_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+  thread_id INTEGER,
+  reply_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+  urgent INTEGER NOT NULL DEFAULT 0,
+  seen INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assistant_log_user ON assistant_log(user_id, created_at);
 `);
+// Columns added after v1.0: guarded so existing databases upgrade in place.
+const hasColumn = (table, col) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col);
+if (!hasColumn('messages', 'urgent')) db.exec('ALTER TABLE messages ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0');
+if (!hasColumn('messages', 'assistant')) db.exec('ALTER TABLE messages ADD COLUMN assistant INTEGER NOT NULL DEFAULT 0');
 
 const now = () => Date.now();
 const q = (sql) => db.prepare(sql);
@@ -205,7 +228,7 @@ function hydrateMessages(rows) {
     return {
       id: r.id, topic_id: r.topic_id, topic_name: r.topic_name, parent_id: r.parent_id,
       user: { id: r.user_id, name: r.user_name, color: r.user_color },
-      body: r.body, via_ai: !!r.via_ai, pinned: !!r.pinned,
+      body: r.body, via_ai: !!r.via_ai, pinned: !!r.pinned, urgent: !!r.urgent, assistant: !!r.assistant,
       created_at: r.created_at, edited_at: r.edited_at,
       reply_count: rep ? rep.c : 0, last_reply_at: rep ? rep.last : null, reactions,
     };
@@ -283,7 +306,7 @@ const route = (method, pattern, handler, { auth = true } = {}) => {
   routes.push({ method, re, keys, handler, auth });
 };
 
-route('GET', '/api/config', () => ({ app: 'loft', workspace: WORKSPACE, invite_required: !!INVITE_CODE, idea_statuses: IDEA_STATUSES, download_url: DOWNLOAD_URL }), { auth: false });
+route('GET', '/api/config', () => ({ app: 'loft', workspace: WORKSPACE, invite_required: !!INVITE_CODE, idea_statuses: IDEA_STATUSES, download_url: DOWNLOAD_URL, assistant_available: assistant.available() }), { auth: false });
 
 // Signed-in members can see the invite code so they can bring teammates in.
 route('GET', '/api/invite', () => ({ code: INVITE_CODE || null, download_url: DOWNLOAD_URL }));
@@ -389,11 +412,14 @@ route('POST', '/api/topics/:topic/messages', ({ params, user, body, viaAi }) => 
     const root = q('SELECT topic_id FROM messages WHERE id = ?').get(parentId);
     if (root.topic_id !== t.id) fail(400, 'That thread belongs to another topic');
   }
-  const id = q('INSERT INTO messages (topic_id, parent_id, user_id, body, via_ai, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(t.id, parentId, user.id, text, viaAi ? 1 : 0, now()).lastInsertRowid;
+  const urgent = body.urgent === true ? 1 : 0;
+  const id = q('INSERT INTO messages (topic_id, parent_id, user_id, body, via_ai, urgent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(t.id, parentId, user.id, text, viaAi ? 1 : 0, urgent, now()).lastInsertRowid;
   const message = getMessage(id);
   broadcast('message.created', { message });
   if (parentId) broadcast('message.updated', { message: getMessage(parentId) });
+  // Away-assistant runs after the response; it never delays or breaks posting.
+  if (!viaAi) setImmediate(() => assistant.onMessage(message).catch((e) => console.error('[assistant]', e.message)));
   return { message };
 });
 
@@ -595,6 +621,12 @@ route('GET', '/api/activity', ({ query }) => {
   return { since, topics: [...byTopic.values()], notes, ideas };
 });
 
+// Away-assistant settings (per user) and what it said while you were away.
+route('GET', '/api/me/assistant', ({ user }) => ({ settings: assistant.settings(user.id), available: assistant.available() }));
+route('PUT', '/api/me/assistant', ({ user, body }) => ({ settings: assistant.save(user.id, body), available: assistant.available() }));
+route('GET', '/api/me/assistant/log', ({ user, query }) => ({ entries: assistant.log(user.id, { unseen: query.get('unseen') === '1' }) }));
+route('POST', '/api/me/assistant/seen', ({ user }) => { assistant.markSeen(user.id); return { ok: true }; });
+
 // MCP download: the script with this server's URL and the caller's token baked in.
 route('GET', '/api/mcp/script', ({ req, user }) => {
   const src = fs.readFileSync(path.join(ROOT, 'mcp', 'loft-mcp.js'), 'utf8');
@@ -603,6 +635,9 @@ route('GET', '/api/mcp/script', ({ req, user }) => {
   const out = src.replace('"%%LOFT_URL%%"', JSON.stringify(url)).replace('"%%LOFT_TOKEN%%"', JSON.stringify(user.token));
   return { raw: out, type: 'application/javascript; charset=utf-8', filename: 'loft-mcp.js' };
 });
+
+// ---------------------------------------------------------------- away-assistant
+const assistant = createAssistant({ db, q, now, getMessage, hydrateMessages, MSG_SELECT, NOTE_SELECT, broadcast, onlineIds, fail });
 
 // ---------------------------------------------------------------- static files
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };

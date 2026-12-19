@@ -109,7 +109,56 @@ async function startApp() {
   window.addEventListener('hashchange', onRoute);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') markRead(); });
   onRoute();
+  refreshAssistantButton();
+  showAssistantDigest().catch(() => {});
 }
+
+// ------------------------------------------------------------------ away assistant
+async function refreshAssistantButton() {
+  const r = await api('GET', '/api/me/assistant').catch(() => null); if (!r) return;
+  S.assistant = r;
+  const label = { off: 'off', urgent: 'urgent only', all: 'on' }[r.settings.mode];
+  $('#assistant-btn').innerHTML = `🤖 Away assistant <span class="pill ${r.settings.mode !== 'off' ? 'on' : ''}">${label}</span>`;
+}
+function assistantModal() {
+  const r = S.assistant || { settings: { mode: 'off', only_when_away: true, notes: '' }, available: false };
+  const s = r.settings;
+  const opt = (v, title, desc) => `<label class="choice"><input type="radio" name="mode" value="${v}" ${s.mode === v ? 'checked' : ''} ${!r.available && v !== 'off' ? 'disabled' : ''}><span><b>${title}</b><br><span class="muted small">${desc}</span></span></label>`;
+  openModal(`
+    <h3>🤖 Away assistant</h3>
+    <p class="muted">When a teammate @mentions you and you're away, Claude replies in the thread for you. Every reply is labelled <span class="ai-badge">🤖 away assistant</span> and says it isn't you. It answers from what ${esc(S.config.workspace)} knows about you (your messages, notes and ideas), shows a confidence score, always ends by asking people to wait for you to confirm, never commits you to anything, and replies at most once per thread.</p>
+    ${r.available ? '' : '<p class="warn small">This server isn\'t set up for it yet: whoever hosts it needs to add an <code>ANTHROPIC_API_KEY</code> environment variable.</p>'}
+    <form id="assistant-form" class="grid-gap">
+      ${opt('off', 'Off', 'Mentions wait for you.')}
+      ${opt('urgent', 'Urgent mentions only', 'Replies when the sender marks it 🚨 urgent, or Claude judges it urgent (something broken, blocked, or due today).')}
+      ${opt('all', 'All mentions', 'Replies to any mention where it has something useful to say.')}
+      <label class="check"><input type="checkbox" name="away" ${s.only_when_away ? 'checked' : ''}> Only when I'm offline (no Loft window open)</label>
+      <label>Things your assistant should know <span class="muted small">(optional)</span><textarea name="notes" maxlength="1000" placeholder="e.g. On vacation until Monday. Sam covers billing questions. For outages, page Priya.">${esc(s.notes)}</textarea></label>
+      <div class="actions"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="submit">Save</button></div>
+    </form>`);
+  $('#assistant-form').onsubmit = async (e) => {
+    e.preventDefault(); const f = e.target;
+    try {
+      S.assistant = await api('PUT', '/api/me/assistant', { mode: f.mode.value, only_when_away: f.away.checked, notes: f.notes.value });
+      closeModal(); refreshAssistantButton(); toast('Away assistant saved');
+    } catch (err) { fail(err); }
+  };
+}
+async function showAssistantDigest() {
+  const { entries } = await api('GET', '/api/me/assistant/log?unseen=1');
+  if (!entries.length) return;
+  openModal(`
+    <h3>🤖 While you were away</h3>
+    <p class="muted">Your assistant answered ${entries.length} mention${entries.length === 1 ? '' : 's'}. Check what it said and follow up where needed. You can delete any of its replies.</p>
+    ${entries.map((e) => `<div class="digest-item">
+      <div class="small"><b>${esc(e.from || 'Someone')}</b> in #${esc(e.topic_name || '?')} · ${ago(e.created_at)} ${e.urgent ? '<span class="urgent-badge">🚨 URGENT</span>' : ''}</div>
+      <div class="quote">${esc(e.trigger_excerpt)}</div>
+      <div class="small muted">Assistant replied: ${esc((e.reply || '(deleted)').replace(/^🤖[^\n]*\n+/, '').slice(0, 240))}</div>
+      ${e.trigger_id ? `<button class="btn sm" data-action="assistant-open" data-id="${e.thread_id}" data-topic="${topicIdByName(e.topic_name)}">Open thread</button>` : ''}
+    </div>`).join('')}
+    <div class="actions"><button class="btn primary" data-action="assistant-seen">Got it</button></div>`, { cls: 'wide' });
+}
+const topicIdByName = (name) => (S.topics.find((t) => t.name === name) || {}).id || '';
 
 // ------------------------------------------------------------------ live events
 function connectEvents() {
@@ -289,11 +338,11 @@ function messageHtml(m, { compact = false, ctx = 'main', showTopic = false } = {
     ? `<div class="edit-box"><textarea data-edit="${m.id}">${esc(S.editDraft)}</textarea><div class="row"><button class="btn sm primary" data-action="save-edit" data-id="${m.id}">Save</button><button class="btn sm" data-action="cancel-edit">Cancel</button><span class="muted small">Enter to save · Esc to cancel</span></div></div>`
     : `<div class="body">${md(m.body)}</div>`;
   const tchip = showTopic ? `<a class="chip topic-chip" href="${topicHref({ name: m.topic_name })}">#${esc(m.topic_name)}</a>` : '';
-  return `<div class="msg ${compact ? 'compact' : ''} ${m.pinned ? 'pinned' : ''}" id="${ctx}-msg-${m.id}" data-id="${m.id}">
+  return `<div class="msg ${compact ? 'compact' : ''} ${m.pinned ? 'pinned' : ''} ${m.urgent ? 'urgent' : ''}" id="${ctx}-msg-${m.id}" data-id="${m.id}">
     ${avatar(m.user)}
     <div class="msg-main">
-      ${compact ? '' : `<div class="msg-head"><span class="name">${esc(m.user.name)}</span>${m.via_ai ? '<span class="ai-badge" title="Posted by an AI assistant on this person\'s behalf">✦ via AI</span>' : ''}<span class="time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at)}</span>${m.edited_at ? '<span class="edited">(edited)</span>' : ''}${m.pinned ? '<span class="pin-badge">📌</span>' : ''}${tchip}</div>`}
-      ${body}${reactions}${thread}
+      ${compact ? '' : `<div class="msg-head"><span class="name">${esc(m.user.name)}</span>${m.assistant ? '<span class="ai-badge" title="Written by this person\'s away assistant (Claude), not by them">🤖 away assistant</span>' : m.via_ai ? '<span class="ai-badge" title="Posted by an AI assistant on this person\'s behalf">✦ via AI</span>' : ''}<span class="time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at)}</span>${m.edited_at ? '<span class="edited">(edited)</span>' : ''}${m.pinned ? '<span class="pin-badge">📌</span>' : ''}${tchip}</div>`}
+      ${m.urgent ? '<div class="urgent-line"><span class="urgent-badge" title="Marked urgent by the sender">🚨 URGENT</span></div>' : ''}${body}${reactions}${thread}
     </div>${actions}</div>`;
 }
 function messageListHtml(list, opts = {}) {
@@ -308,7 +357,7 @@ function messageListHtml(list, opts = {}) {
 }
 const composerHtml = (kind, placeholder) => `
   <form class="composer" data-composer="${kind}">
-    <div class="composer-box"><textarea rows="1" placeholder="${esc(placeholder)}"></textarea><button class="send-btn" type="submit" disabled title="Send">➤</button></div>
+    <div class="composer-box"><textarea rows="1" placeholder="${esc(placeholder)}"></textarea><button class="urgent-toggle" type="button" data-action="toggle-urgent" title="Mark urgent: teammates' away assistants will answer it, and it stands out">🚨</button><button class="send-btn" type="submit" disabled title="Send">➤</button></div>
     <div class="hint">Enter to send · Shift+Enter for a new line · **bold**, \`code\`, - lists, @name, #topic</div>
   </form>`;
 
@@ -352,12 +401,13 @@ async function sendMessage(form) {
   const ta = $('textarea', form); const text = ta.value.trim(); if (!text) return;
   const kind = form.dataset.composer;
   const topicId = kind === 'thread' ? S.thread.root.topic_id : S.route.topicId;
-  ta.value = ''; autoresize(ta); $('.send-btn', form).disabled = true;
+  const urgentBtn = $('.urgent-toggle', form); const urgent = urgentBtn.classList.contains('on');
+  ta.value = ''; autoresize(ta); $('.send-btn', form).disabled = true; urgentBtn.classList.remove('on');
   try {
-    const { message } = await api('POST', `/api/topics/${topicId}/messages`, { body: text, parent_id: kind === 'thread' ? S.thread.root.id : undefined });
+    const { message } = await api('POST', `/api/topics/${topicId}/messages`, { body: text, parent_id: kind === 'thread' ? S.thread.root.id : undefined, urgent: urgent || undefined });
     if (kind === 'thread') { if (!S.thread.replies.some((x) => x.id === message.id)) { S.thread.replies.push(message); renderThreadMessages(true); } }
     else if (!S.messages.some((x) => x.id === message.id)) { S.messages.push(message); renderMessages(true); }
-  } catch (e) { ta.value = text; fail(e); }
+  } catch (e) { ta.value = text; if (urgent) urgentBtn.classList.add('on'); fail(e); }
 }
 function autoresize(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 220) + 'px'; }
 
@@ -721,6 +771,10 @@ document.addEventListener('click', async (e) => {
       case 'new-topic': return topicModal();
       case 'edit-topic': return topicModal(currentTopic());
       case 'connect-ai': return connectAiModal();
+      case 'assistant': return assistantModal();
+      case 'toggle-urgent': el.classList.toggle('on'); el.setAttribute('aria-pressed', el.classList.contains('on')); $('textarea', el.closest('form')).focus(); return;
+      case 'assistant-seen': await api('POST', '/api/me/assistant/seen'); closeModal(); return;
+      case 'assistant-open': closeModal(); api('POST', '/api/me/assistant/seen').catch(() => {}); return goMessage({ topic_id: Number(el.dataset.topic), id: Number(el.dataset.id), parent_id: null });
       case 'invite': return inviteModal();
       case 'download-mcp': return downloadMcp();
       case 'reveal-key': $('#secret').textContent = S.token; return;
