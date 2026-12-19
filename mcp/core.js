@@ -1,7 +1,7 @@
 // Loft MCP tools, served by the Loft server itself (POST /mcp) so every client gets new tools
 // on deploy. The stdio file people download (mcp/loft-mcp.js) only forwards to this.
 export const VERSION = '2.0.0';
-export const INSTRUCTIONS = 'Loft is the team\'s chat + shared notes + ideas board + calendar. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked; the calendar holds team events (call list_events first to get today\'s date and the user\'s timezone). Read before you write. Cite messages as [msg id]. Only post messages, edit notes, change ideas or calendar events when the user asks; prefer update_note mode "append" over "replace".';
+export const INSTRUCTIONS = 'Loft is the team\'s chat + shared notes + ideas board + calendar. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked; messages can carry PDF attachments (attach_pdf); the calendar holds team events (call list_events first to get today\'s date and the user\'s timezone). Read before you write. Cite messages as [msg id]. Only post messages or PDFs, edit notes, change ideas or calendar events when the user asks; prefer update_note mode "append" over "replace".';
 
 const STATUSES = ['new', 'exploring', 'doing', 'done', 'parked'];
 const DOWS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -35,6 +35,7 @@ export function createMcp({ api, tz, base }) {
   // ------------------------------------------------------------------ formatting (LLM-friendly plain text)
   const pad = (n) => String(n).padStart(2, '0');
   const fmtTime = (ts) => { const p = parts(ts); return `${p.y}-${p.m}-${p.d} ${p.h}:${p.mi}`; };
+  const kb = (n) => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`);
   function fmtMsg(m, indent = '') {
     const flags = [m.via_ai ? 'via AI' : '', m.pinned ? 'pinned' : '', m.edited_at ? 'edited' : ''].filter(Boolean);
     const head = `${indent}[msg ${m.id}] ${fmtTime(m.created_at)} ${m.user.name}${flags.length ? ` (${flags.join(', ')})` : ''}:`;
@@ -42,6 +43,7 @@ export function createMcp({ api, tz, base }) {
     const body = m.body.split('\n').map((l) => `${bodyIndent}  ${l}`).join('\n');
     const extra = [];
     if (m.reactions && m.reactions.length) extra.push(`reactions: ${m.reactions.map((r) => `${r.emoji}×${r.users.length} (${r.users.join(', ')})`).join(' ')}`);
+    for (const f of m.attachments || []) extra.push(`📎 ${f.filename} (${f.pages ? `${f.pages} p, ` : ''}${kb(f.size)}) ${BASE}${f.url}`);
     if (!m.replies && m.reply_count) extra.push(`${m.reply_count} thread repl${m.reply_count === 1 ? 'y' : 'ies'} (read_thread ${m.id})`);
     let out = `${head}\n${body}${extra.length ? `\n${bodyIndent}  [${extra.join(' · ')}]` : ''}`;
     if (m.replies && m.replies.length) out += '\n' + m.replies.map((r) => fmtMsg(r, indent + '    ↳ ')).join('\n');
@@ -185,6 +187,46 @@ export function createMcp({ api, tz, base }) {
       async run({ topic, text, thread_id }) {
         const { message } = await api('POST', `/api/topics/${encodeURIComponent(String(topic).replace(/^#/, ''))}/messages`, { body: text, parent_id: thread_id });
         return `Posted [msg ${message.id}] in #${message.topic_name}${message.parent_id ? ` (thread ${message.parent_id})` : ''}.`;
+      },
+    },
+    {
+      name: 'attach_pdf',
+      description: 'Post a PDF to a topic or thread, with an optional message. Give exactly one source: "markdown" (Loft turns your Markdown into a clean PDF; best for summaries, reports, meeting notes), "file_path" (a PDF on the user\'s computer; only works when connected through the local loft-mcp.js bridge), "content_base64" (the PDF\'s bytes), or "upload_file_id" (from get_upload_link). Only post when the user asked you to.',
+      inputSchema: {
+        type: 'object', required: ['topic'],
+        properties: {
+          topic: topicArg,
+          text: { type: 'string', description: 'Message to go with the PDF (Markdown, optional)' },
+          thread_id: { type: 'number', description: 'Reply in this thread (id of the root or any reply)' },
+          filename: { type: 'string', description: 'File name shown in Loft, e.g. "Q1 plan.pdf"' },
+          title: { type: 'string', description: 'With markdown: the document title (page footer and PDF title)' },
+          markdown: { type: 'string', description: 'Markdown to turn into a PDF: # headings, paragraphs, - lists, 1. lists, - [ ] tasks, > quotes, ``` code, ---' },
+          file_path: { type: 'string', description: 'Absolute path of a local PDF (bridge only)' },
+          content_base64: { type: 'string', description: 'The PDF file, base64-encoded' },
+          upload_file_id: { type: 'number', description: 'File id returned by an upload link' },
+        },
+      },
+      annotations: WRITE,
+      async run({ topic, text, thread_id, filename, title, markdown, file_path, content_base64, upload_file_id }) {
+        const sources = [markdown, file_path, content_base64, upload_file_id].filter((v) => v != null && v !== '');
+        if (sources.length !== 1) throw new Error('Give exactly one of markdown, file_path, content_base64 or upload_file_id.');
+        if (file_path) throw new Error('file_path only works through the local loft-mcp.js bridge, and this connection goes straight to the server. If you can run shell commands, call get_upload_link and upload the file with curl; otherwise ask the user for the content and use markdown.');
+        let file;
+        if (markdown) ({ file } = await api('POST', '/api/files/markdown', { title: title || (filename ? String(filename).replace(/\.pdf$/i, '') : 'Document'), markdown, filename }));
+        else if (content_base64) ({ file } = await api('POST', '/api/files/base64', { filename, data: content_base64 }));
+        else ({ file } = await api('GET', `/api/files/${Number(upload_file_id)}`));
+        const { message } = await api('POST', `/api/topics/${encodeURIComponent(String(topic).replace(/^#/, ''))}/messages`, { body: text || '', parent_id: thread_id, attachment_ids: [file.id] });
+        return `Posted [msg ${message.id}] in #${message.topic_name}${message.parent_id ? ` (thread ${message.parent_id})` : ''} with 📎 ${file.filename} (${file.pages ? `${file.pages} page${file.pages === 1 ? '' : 's'}, ` : ''}${kb(file.size)}): ${BASE}${file.url}`;
+      },
+    },
+    {
+      name: 'get_upload_link',
+      description: 'Get a one-time link (valid 15 minutes) to upload a PDF from a computer where you can run shell commands, for example in Claude Code. Upload with the curl command it returns, then call attach_pdf with the returned file id as upload_file_id.',
+      inputSchema: { type: 'object', properties: { filename: { type: 'string', description: 'Name to show in Loft (optional; defaults to the uploaded name)' } } },
+      annotations: WRITE,
+      async run({ filename }) {
+        const { url } = await api('POST', '/api/files/upload-link', { filename });
+        return `Upload link (one use, 15 minutes):\n${url}\n\nRun:\ncurl -sS -X POST --data-binary @"/path/to/file.pdf" "${url}${filename ? '' : '?name=file.pdf'}"\n\nThe reply is JSON with file.id. Then call attach_pdf with upload_file_id set to that id.`;
       },
     },
     {

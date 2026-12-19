@@ -25,7 +25,24 @@ const log = (...a) => process.stderr.write(`[loft-mcp] ${a.join(' ')}\n`);
 const write = (msg) => process.stdout.write(JSON.stringify(msg) + '\n');
 const errorFor = (msg, message) => (msg && msg.id != null ? { jsonrpc: '2.0', id: msg.id, error: { code: -32000, message } } : null);
 
+// Local files: a tool argument "file_path" is read here, on the user's computer, and sent as
+// content_base64, because the server can't see this machine's disk.
+async function inlineLocalFile(msg) {
+  const args = msg && msg.method === 'tools/call' && msg.params && msg.params.arguments;
+  if (!args || typeof args.file_path !== 'string' || !args.file_path) return;
+  // import() works whether this file is loaded as CommonJS or as an ES module
+  const [fs, path, os] = await Promise.all([import('node:fs'), import('node:path'), import('node:os')]);
+  const p = path.resolve(args.file_path.replace(/^~(?=$|[\\/])/, os.homedir()));
+  const st = fs.statSync(p);
+  if (!st.isFile()) throw new Error(`Not a file: ${p}`);
+  if (st.size > 25 * 1024 * 1024) throw new Error(`${path.basename(p)} is over 25 MB`);
+  args.content_base64 = fs.readFileSync(p).toString('base64');
+  if (!args.filename) args.filename = path.basename(p);
+  delete args.file_path;
+}
+
 async function forward(msg) {
+  try { await inlineLocalFile(msg); } catch (e) { return errorFor(msg, `Could not read the file: ${e.message}`); }
   if (!TOKEN) return errorFor(msg, 'No Loft sign-in key configured. Download this file from Loft → Connect AI, or set LOFT_TOKEN.');
   let res;
   try {

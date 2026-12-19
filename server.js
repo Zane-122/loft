@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createAssistant } from './assistant.js';
 import { createMcp } from './mcp/core.js';
+import { markdownToPdf } from './pdf.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4321);
@@ -26,6 +27,8 @@ const COLORS = ['#e5484d', '#f76b15', '#ffb224', '#46a758', '#12a594', '#0090ff'
 
 // ---------------------------------------------------------------- database
 fs.mkdirSync(DATA_DIR, { recursive: true });
+const FILES_DIR = path.join(DATA_DIR, 'files');
+fs.mkdirSync(FILES_DIR, { recursive: true });
 const db = new DatabaseSync(path.join(DATA_DIR, 'loft.db'));
 db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
 db.exec(`
@@ -140,6 +143,18 @@ CREATE INDEX IF NOT EXISTS idx_assistant_log_user ON assistant_log(user_id, crea
 const hasColumn = (table, col) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col);
 if (!hasColumn('messages', 'urgent')) db.exec('ALTER TABLE messages ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0');
 if (!hasColumn('messages', 'assistant')) db.exec('ALTER TABLE messages ADD COLUMN assistant INTEGER NOT NULL DEFAULT 0');
+db.exec(`CREATE TABLE IF NOT EXISTS files (
+  id INTEGER PRIMARY KEY,
+  key TEXT NOT NULL UNIQUE,
+  message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+  filename TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  pages INTEGER,
+  created_by INTEGER NOT NULL REFERENCES users(id),
+  via_ai INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_files_message ON files(message_id);`);
 
 const now = () => Date.now();
 const q = (sql) => db.prepare(sql);
@@ -184,9 +199,13 @@ function send(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-async function readBody(req) {
+async function readRaw(req, max) {
   const chunks = []; let size = 0;
-  for await (const c of req) { size += c.length; if (size > 2_000_000) fail(413, 'Body too large'); chunks.push(c); }
+  for await (const c of req) { size += c.length; if (size > max) fail(413, `Too large (max ${Math.round(max / 1048576)} MB)`); chunks.push(c); }
+  return Buffer.concat(chunks);
+}
+async function readBody(req, max = 2_000_000) {
+  const chunks = [await readRaw(req, max)].filter((b) => b.length);
   if (!chunks.length) return {};
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { fail(400, 'Invalid JSON body'); }
 }
@@ -235,6 +254,7 @@ function hydrateMessages(rows) {
   const replies = q(`SELECT parent_id, COUNT(*) AS c, MAX(created_at) AS last FROM messages
     WHERE parent_id IN (${ph}) GROUP BY parent_id`).all(...ids);
   const rmap = new Map(replies.map((r) => [r.parent_id, r]));
+  const files = q(`SELECT * FROM files WHERE message_id IN (${ph}) ORDER BY id`).all(...ids);
   return rows.map((r) => {
     const reactions = [];
     for (const x of reacts.filter((x) => x.message_id === r.id)) {
@@ -249,6 +269,7 @@ function hydrateMessages(rows) {
       body: r.body, via_ai: !!r.via_ai, pinned: !!r.pinned, urgent: !!r.urgent, assistant: !!r.assistant,
       created_at: r.created_at, edited_at: r.edited_at,
       reply_count: rep ? rep.c : 0, last_reply_at: rep ? rep.last : null, reactions,
+      attachments: files.filter((f) => f.message_id === r.id).map(fileOut),
     };
   });
 }
@@ -319,10 +340,10 @@ setInterval(() => { for (const c of clients) c.res.write(': ping\n\n'); }, 25_00
 
 // ---------------------------------------------------------------- routes
 const routes = [];
-const route = (method, pattern, handler, { auth = true } = {}) => {
+const route = (method, pattern, handler, { auth = true, raw = false, maxBody = 2_000_000 } = {}) => {
   const keys = [];
   const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '$');
-  routes.push({ method, re, keys, handler, auth });
+  routes.push({ method, re, keys, handler, auth, raw, maxBody });
 };
 
 route('GET', '/api/config', () => ({ app: 'loft', workspace: WORKSPACE, invite_required: !!INVITE_CODE, idea_statuses: IDEA_STATUSES, download_url: DOWNLOAD_URL, assistant_available: assistant.available() }), { auth: false });
@@ -422,7 +443,14 @@ route('GET', '/api/topics/:topic/messages', ({ params, query }) => {
 
 route('POST', '/api/topics/:topic/messages', ({ params, user, body, viaAi }) => {
   const t = resolveTopic(params.topic);
-  const text = str(body.body, 10000, 'body', { required: true });
+  const attachIds = Array.isArray(body.attachment_ids) ? [...new Set(body.attachment_ids.map(Number))].slice(0, 10) : [];
+  const attach = attachIds.map((fid) => {
+    const f = q('SELECT * FROM files WHERE id = ?').get(fid);
+    if (!f || f.created_by !== user.id) fail(404, `File not found: ${fid}`);
+    if (f.message_id) fail(400, `File ${fid} is already attached to a message`);
+    return f;
+  });
+  const text = str(body.body, 10000, 'body', { required: !attach.length }) || '';
   let parentId = null;
   if (body.parent_id != null) {
     const p = q('SELECT id, topic_id, parent_id FROM messages WHERE id = ?').get(Number(body.parent_id));
@@ -434,6 +462,7 @@ route('POST', '/api/topics/:topic/messages', ({ params, user, body, viaAi }) => 
   const urgent = body.urgent === true ? 1 : 0;
   const id = q('INSERT INTO messages (topic_id, parent_id, user_id, body, via_ai, urgent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(t.id, parentId, user.id, text, viaAi ? 1 : 0, urgent, now()).lastInsertRowid;
+  for (const f of attach) q('UPDATE files SET message_id = ? WHERE id = ?').run(id, f.id);
   const message = getMessage(id);
   broadcast('message.created', { message });
   if (parentId) broadcast('message.updated', { message: getMessage(parentId) });
@@ -463,7 +492,9 @@ route('PATCH', '/api/messages/:id', ({ params, user, body }) => {
 route('DELETE', '/api/messages/:id', ({ params, user }) => {
   const m = getMessage(params.id);
   if (m.user.id !== user.id) fail(403, 'You can only delete your own messages');
+  const gone = q('SELECT id, key FROM files WHERE message_id IN (SELECT id FROM messages WHERE id = ? OR parent_id = ?)').all(m.id, m.id);
   q('DELETE FROM messages WHERE id = ?').run(m.id);
+  for (const f of gone) removeFile(f);
   broadcast('message.deleted', { id: m.id, topic_id: m.topic_id, parent_id: m.parent_id });
   if (m.parent_id) broadcast('message.updated', { message: getMessage(m.parent_id) });
   return { ok: true };
@@ -717,6 +748,79 @@ route('DELETE', '/api/calendar/:id', ({ params }) => {
   return { ok: true };
 });
 
+// ---------------------------------------------------------------- PDF attachments
+// Files live in DATA_DIR/files under an unguessable key and are served at /files/<key>/<name>.
+// Upload first (raw body, base64, generated from Markdown, or a one-time upload link), then
+// post a message with attachment_ids. Unattached uploads are removed after a day.
+const FILE_MAX = 25 * 1024 * 1024;
+const fileOut = (f) => ({ id: f.id, filename: f.filename, size: f.size, pages: f.pages, url: `/files/${f.key}/${encodeURIComponent(f.filename)}`, via_ai: !!f.via_ai, message_id: f.message_id });
+const pdfName = (n) => {
+  const base = String(n || 'document').replace(/:/g, ' -').replace(/[\\/\0-\x1f"<>|*?]/g, '_').replace(/\.pdf$/i, '').trim().slice(0, 100) || 'document';
+  return `${base}.pdf`;
+};
+function removeFile(f) {
+  q('DELETE FROM files WHERE id = ?').run(f.id);
+  fs.rm(path.join(FILES_DIR, `${f.key}.pdf`), { force: true }, () => {});
+}
+function storePdf(buf, filename, user, viaAi, pages = null) {
+  if (!buf || !buf.length) fail(400, 'The file is empty');
+  if (buf.length > FILE_MAX) fail(413, 'PDF too large (max 25 MB)');
+  if (buf.subarray(0, 1024).indexOf('%PDF-') === -1) fail(400, 'That is not a PDF file');
+  if (pages == null) pages = (buf.toString('latin1').match(/\/Type\s*\/Page(?![a-z])/g) || []).length || null;
+  const key = crypto.randomBytes(18).toString('base64url');
+  fs.writeFileSync(path.join(FILES_DIR, `${key}.pdf`), buf);
+  const id = q('INSERT INTO files (key, filename, size, pages, created_by, via_ai, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(key, pdfName(filename), buf.length, pages, user.id, viaAi ? 1 : 0, now()).lastInsertRowid;
+  return fileOut(q('SELECT * FROM files WHERE id = ?').get(id));
+}
+const uploadLinks = new Map(); // one-time token -> { userId, viaAi, filename, expires }
+setInterval(() => {
+  const t = now();
+  for (const [k, v] of uploadLinks) if (v.expires < t) uploadLinks.delete(k);
+  for (const f of q('SELECT id, key FROM files WHERE message_id IS NULL AND created_at < ?').all(t - 86_400_000)) removeFile(f);
+}, 3_600_000).unref();
+
+route('POST', '/api/files', async ({ req, query, user, viaAi }) => ({ file: storePdf(await readRaw(req, FILE_MAX), query.get('name'), user, viaAi) }), { raw: true });
+route('POST', '/api/files/base64', ({ body, user, viaAi }) => {
+  const data = String(body.data || '').replace(/^data:[^,]*,/, '').replace(/\s+/g, '');
+  if (!data) fail(400, 'data (base64) is required');
+  return { file: storePdf(Buffer.from(data, 'base64'), body.filename, user, viaAi) };
+}, { maxBody: 36_000_000 });
+route('POST', '/api/files/markdown', ({ body, user, viaAi }) => {
+  const title = str(body.title, 200, 'title', { required: true });
+  const markdown = str(body.markdown, 500_000, 'markdown', { required: true });
+  const { buffer, pages } = markdownToPdf(markdown, { title, author: user.name });
+  return { file: storePdf(buffer, body.filename || title, user, viaAi, pages) };
+}, { maxBody: 2_000_000 });
+route('POST', '/api/files/upload-link', ({ req, body, user, viaAi }) => {
+  const token = crypto.randomBytes(24).toString('base64url');
+  const expires = now() + 15 * 60_000;
+  uploadLinks.set(token, { userId: user.id, viaAi, filename: body.filename || null, expires });
+  const proto = (TRUST_PROXY && req.headers['x-forwarded-proto']) || 'http';
+  const base = /^https?:\/\/[^/\s]+$/.test(req.headers['x-loft-base'] || '') ? req.headers['x-loft-base'] : `${proto}://${req.headers.host}`;
+  return { url: `${base}/api/files/upload/${token}`, expires_at: expires };
+});
+route('POST', '/api/files/upload/:token', async ({ req, params, query }) => {
+  const link = uploadLinks.get(params.token);
+  if (!link || link.expires < now()) fail(404, 'This upload link has expired or was already used');
+  uploadLinks.delete(params.token);
+  const owner = q('SELECT * FROM users WHERE id = ?').get(link.userId);
+  return { file: storePdf(await readRaw(req, FILE_MAX), query.get('name') || link.filename, owner, link.viaAi) };
+}, { auth: false, raw: true });
+route('GET', '/api/files/:id', ({ params }) => {
+  const f = q('SELECT * FROM files WHERE id = ?').get(Number(params.id));
+  if (!f) fail(404, 'File not found');
+  return { file: fileOut(f) };
+});
+route('DELETE', '/api/files/:id', ({ params, user }) => {
+  const f = q('SELECT * FROM files WHERE id = ?').get(Number(params.id));
+  if (!f) fail(404, 'File not found');
+  if (f.created_by !== user.id) fail(403, 'You can only delete your own files');
+  removeFile(f);
+  if (f.message_id) { const m = getMessage(f.message_id); broadcast('message.updated', { message: m }); }
+  return { ok: true };
+});
+
 // Search + activity (both heavily used by the MCP server)
 route('GET', '/api/search', ({ query }) => {
   const term = str(query.get('q'), 200, 'q', { required: true });
@@ -808,6 +912,19 @@ const server = http.createServer(async (req, res) => {
       req.on('close', () => { clients.delete(client); broadcast('presence', { online: onlineIds() }); });
       return;
     }
+    const fm = url.pathname.match(/^\/files\/([A-Za-z0-9_-]{20,})\/[^/]+$/);
+    if (fm && req.method === 'GET') {
+      const f = q('SELECT * FROM files WHERE key = ?').get(fm[1]);
+      const fp = f && path.join(FILES_DIR, `${f.key}.pdf`);
+      if (!f || !fs.existsSync(fp)) return send(res, 404, { error: 'File not found' });
+      res.removeHeader('Content-Security-Policy'); // the browser's PDF viewer needs plugins
+      res.writeHead(200, {
+        'Content-Type': 'application/pdf', 'Content-Length': f.size, 'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': `${url.searchParams.has('download') ? 'attachment' : 'inline'}; filename="${f.filename.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(f.filename)}`,
+        'Cache-Control': 'private, max-age=86400',
+      });
+      return fs.createReadStream(fp).pipe(res);
+    }
     if (url.pathname === '/mcp/loft-mcp.js') {
       // Plain copy without credentials (configure with LOFT_URL / LOFT_TOKEN env vars).
       res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Content-Disposition': 'attachment; filename="loft-mcp.js"' });
@@ -824,7 +941,7 @@ const server = http.createServer(async (req, res) => {
     const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
     const user = userByToken(token);
     if (r.auth && !user) return send(res, 401, { error: 'Not signed in (missing or invalid token)' });
-    const body = ['POST', 'PATCH', 'PUT'].includes(req.method) ? await readBody(req) : {};
+    const body = r.raw ? null : ['POST', 'PATCH', 'PUT'].includes(req.method) ? await readBody(req, r.maxBody) : {};
     const viaAi = String(req.headers['x-loft-client'] || '').toLowerCase() === 'mcp';
     const origin = String(req.headers['x-loft-session'] || '').slice(0, 64) || null;
     const out = await r.handler({ req, res, params, query: url.searchParams, user, body, viaAi, origin });
@@ -851,14 +968,14 @@ async function handleMcp(req, res, url) {
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : url.pathname.slice(5) || null;
   const user = userByToken(token);
   if (!user) return send(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Not signed in: use your Loft sign-in key (Loft → Connect AI)' } });
-  const body = await readBody(req);
+  const body = await readBody(req, 40_000_000); // tool calls may carry a base64 PDF
   const proto = (TRUST_PROXY && req.headers['x-forwarded-proto']) || 'http';
   const mcp = createMcp({
     base: `${proto}://${req.headers.host}`,
     tz: String(req.headers['x-loft-tz'] || url.searchParams.get('tz') || ''),
     api: async (method, p, payload) => {
       const r = await fetch(`http://127.0.0.1:${server.address().port}${p}`, {
-        method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}`, 'X-Loft-Client': 'mcp' },
+        method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}`, 'X-Loft-Client': 'mcp', 'X-Loft-Base': `${proto}://${req.headers.host}` },
         body: payload ? JSON.stringify(payload) : undefined,
       });
       const data = await r.json().catch(() => ({}));

@@ -185,7 +185,7 @@ label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; color: var(-
 .notes-list .btn { margin-bottom: 8px; }
 .note-item { text-align: left; border: 1px solid transparent; background: transparent; border-radius: 8px; padding: 8px 10px; display: grid; gap: 2px; }
 .note-item:hover { background: var(--bg-hover); }
-.note-item.active { background: var(--bg); border-color: var(--line); box-shadow: 0 1px 2px rgba(0,0,0,.04); }
+.note-item.active { background: var(--bg); border-color: var(--line); box-shadow: 0 1px 2px var(--bg-hover); }
 .note-item .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-item .x { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .note-item .meta { font-size: 11.5px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
@@ -215,7 +215,7 @@ label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; color: var(-
 .col-head { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 13px; padding: 2px 4px; }
 .col-head .n { color: var(--muted); font-weight: 500; }
 .col-head .spacer { flex: 1; }
-.card { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 11px; display: grid; gap: 6px; cursor: grab; box-shadow: 0 1px 2px rgba(0,0,0,.04); }
+.card { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 11px; display: grid; gap: 6px; cursor: grab; box-shadow: 0 1px 2px var(--bg-hover); }
 .card:hover { border-color: #cfcfe0; }
 .card.dragging { opacity: .4; }
 .card .t { font-weight: 600; line-height: 1.35; }
@@ -327,3 +327,23 @@ label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; color: var(-
 .cal-people .person:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
 .cal-people input { margin: 0; }
 @media (max-width: 900px) { .cal-wrap { grid-template-columns: 1fr; } }
+
+/* PDF attachments */
+.atts { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 2px; }
+.att { display: flex; align-items: stretch; border: 1px solid var(--line); border-radius: 10px; background: #fff; overflow: hidden; max-width: 340px; }
+.att-main { display: flex; align-items: center; gap: 10px; padding: 8px 12px; color: inherit; text-decoration: none; min-width: 0; }
+.att-main:hover { background: var(--bg-soft); }
+.att-icon { flex: none; width: 34px; height: 40px; border-radius: 5px; background: #e5484d; color: #fff; font-size: 10.5px; font-weight: 700; display: grid; place-items: center; letter-spacing: .3px; }
+.att-text { display: flex; flex-direction: column; min-width: 0; }
+.att-text b { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.att-text small { color: var(--muted); font-size: 12px; }
+.att-dl { display: grid; place-items: center; padding: 0 12px; border-left: 1px solid var(--line); color: var(--muted); text-decoration: none; }
+.att-dl:hover { background: var(--bg-hover); color: inherit; }
+.attach-btn { background: none; border: 0; width: 32px; height: 32px; flex: none; font-size: 15px; border-radius: 8px; cursor: pointer; opacity: .55; }
+.attach-btn:hover { opacity: 1; }
+.pending-atts { display: flex; flex-wrap: wrap; gap: 6px; }
+.pending-atts:not(:empty) { margin-top: 6px; }
+.pending-att { font-size: 12.5px; background: var(--accent-soft); border-radius: 7px; padding: 3px 4px 3px 8px; display: inline-flex; align-items: center; gap: 4px; }
+.pending-att.uploading { opacity: .6; }
+.pending-att button { background: none; border: 0; cursor: pointer; color: var(--muted); font-size: 11px; }
+form.composer.drop .composer-box { outline: 2px dashed var(--accent); outline-offset: 2px; }

@@ -88,6 +88,7 @@ Send the invite link. Teammates either open it in a browser, or install the desk
 | **Messages** | Markdown, @mentions, #topic links, reactions, edit (↑ edits your last one), delete, pin. |
 | **Message → Idea / Note** | 💡 turns a message into an idea card linked to its source. 📝 quotes it into a note. |
 | **Notes** | Shared Markdown docs with live autosave. If two edits clash you get a banner to resolve it. Clickable checklists. |
+| **PDF attachments** | Attach PDFs to any message with 📎 or by dropping them on the message box (up to 25 MB, 10 per message). They open in the browser's PDF viewer. The AI can attach them too, and can turn a summary or report into a PDF. |
 | **Calendar** | A team calendar (📅 in the sidebar) plus a Calendar tab in each topic. Month view, a "next 14 days" list, all-day and timed events, attendees, location links. Events added or changed by AI are marked ✦. |
 | **Ideas board** | New → Exploring → Doing → Done / Parked. Drag cards between columns and upvote them. |
 | **Search** | ⌘K / Ctrl+K across messages, notes and ideas. |
@@ -108,8 +109,10 @@ In the app, click **✦ Connect AI**. It shows ready-to-copy setup for each opti
   ```
 - **Other AI apps that only run local MCP servers:** download `loft-mcp.js`, a small bridge that just forwards to `/mcp`, so it never needs updating. Point the app at `node /full/path/to/loft-mcp.js`.
 
-**Tools:** `list_topics`, `read_topic`, `read_thread`, `get_activity`, `search`, `post_message`, `create_topic`, `list_notes`, `read_note`, `create_note`, `update_note`, `list_ideas`, `create_idea`, `update_idea`, `list_events`, `create_event`, `update_event`, `delete_event`, `pin_message`
+**Tools:** `list_topics`, `read_topic`, `read_thread`, `get_activity`, `search`, `post_message`, `create_topic`, `list_notes`, `read_note`, `create_note`, `update_note`, `list_ideas`, `create_idea`, `update_idea`, `attach_pdf`, `get_upload_link`, `list_events`, `create_event`, `update_event`, `delete_event`, `pin_message`
 **Prompts:** `summarize_topic`, `catch_me_up`, `organize_ideas`, `meeting_notes`, `schedule_from_chat`
+
+**PDFs from the AI:** `attach_pdf` takes Markdown (Loft turns it into a PDF, which is best for summaries and reports), a local file path (through the `loft-mcp.js` bridge only), base64 bytes, or a file sent to a one-time link from `get_upload_link`. That last option suits Claude Code, which can upload with `curl`.
 
 Calendar times use your timezone (from the connector URL or header, or your computer's timezone for the bridge), so "tomorrow at 3pm" means your 3pm. If none is given, UTC is used.
 
@@ -149,7 +152,7 @@ Privacy: when it runs, the context above is sent to Anthropic's API.
 
 ## Security model
 
-This is built for a small, trusted team. Joining needs the invite code, and repeated wrong codes are rate-limited. Each person gets a random sign-in key that is stored on their device. There are no passwords, so anyone who has someone's key, or their `loft-mcp.js`, can act as them. Every member can see everything and can see the invite code. Connector URLs (`/mcp/<key>`) contain the key too, so treat them like a password. To lock someone out, change `LOFT_INVITE_CODE` and remove their row from the `users` table. Always serve the server over HTTPS.
+This is built for a small, trusted team. Joining needs the invite code, and repeated wrong codes are rate-limited. Each person gets a random sign-in key that is stored on their device. There are no passwords, so anyone who has someone's key, or their `loft-mcp.js`, can act as them. Every member can see everything and can see the invite code. Connector URLs (`/mcp/<key>`) contain the key too, so treat them like a password. Attached PDFs are served at long random links (`/files/<random>/name.pdf`) that anyone with the link can open, much like a shared doc link. PDFs are stored in `LOFT_DATA_DIR/files`, so keep that on the persistent volume. To lock someone out, change `LOFT_INVITE_CODE` and remove their row from the `users` table. Always serve the server over HTTPS.
 
 ## Development
 
@@ -177,6 +180,7 @@ npm run dist
 ```
 server.js             API, SQLite storage, live events, MCP download
 public/               web app (also what the desktop app shows)
+pdf.js                Markdown → PDF writer (no dependencies)
 mcp/core.js           MCP tools and prompts, served by server.js at /mcp
 mcp/loft-mcp.js       stdio bridge to /mcp for local-only AI apps (zero deps)
 desktop/              Electron app: main.js, preload.js, setup screen, icon

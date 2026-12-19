@@ -324,6 +324,9 @@ function renderHeader() {
 }
 
 // ------------------------------------------------------------------ messages
+const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+const attachmentsHtml = (list) => list && list.length ? `<div class="atts">${list.map((f) => `
+  <div class="att"><a class="att-main" href="${esc(f.url)}" target="_blank" rel="noopener" title="Open ${esc(f.filename)}"><span class="att-icon">PDF</span><span class="att-text"><b>${esc(f.filename)}</b><small>${f.pages ? `${f.pages} page${f.pages === 1 ? '' : 's'} · ` : ''}${fmtSize(f.size)}${f.via_ai ? ' · ✦ made by AI' : ''}</small></span></a><a class="att-dl" href="${esc(f.url)}?download=1" title="Download">⬇</a></div>`).join('')}</div>` : '';
 function messageHtml(m, { compact = false, ctx = 'main', showTopic = false } = {}) {
   const mine = m.user.id === S.me.id;
   const editing = S.editingId === m.id && ctx !== 'list';
@@ -340,7 +343,7 @@ function messageHtml(m, { compact = false, ctx = 'main', showTopic = false } = {
     </div>`;
   const body = editing
     ? `<div class="edit-box"><textarea data-edit="${m.id}">${esc(S.editDraft)}</textarea><div class="row"><button class="btn sm primary" data-action="save-edit" data-id="${m.id}">Save</button><button class="btn sm" data-action="cancel-edit">Cancel</button><span class="muted small">Enter to save · Esc to cancel</span></div></div>`
-    : `<div class="body">${md(m.body)}</div>`;
+    : `${m.body ? `<div class="body">${md(m.body)}</div>` : ''}${attachmentsHtml(m.attachments)}`;
   const tchip = showTopic ? `<a class="chip topic-chip" href="${topicHref({ name: m.topic_name })}">#${esc(m.topic_name)}</a>` : '';
   return `<div class="msg ${compact ? 'compact' : ''} ${m.pinned ? 'pinned' : ''} ${m.urgent ? 'urgent' : ''}" id="${ctx}-msg-${m.id}" data-id="${m.id}">
     ${avatar(m.user)}
@@ -361,8 +364,9 @@ function messageListHtml(list, opts = {}) {
 }
 const composerHtml = (kind, placeholder) => `
   <form class="composer" data-composer="${kind}">
-    <div class="composer-box"><textarea rows="1" placeholder="${esc(placeholder)}"></textarea><button class="urgent-toggle" type="button" data-action="toggle-urgent" title="Mark urgent: teammates' away assistants will answer it, and it stands out">🚨</button><button class="send-btn" type="submit" disabled title="Send">➤</button></div>
-    <div class="hint">Enter to send · Shift+Enter for a new line · **bold**, \`code\`, - lists, @name, #topic</div>
+    <div class="composer-box"><textarea rows="1" placeholder="${esc(placeholder)}"></textarea><button class="attach-btn" type="button" data-action="attach-pdf" title="Attach a PDF">📎</button><input type="file" accept="application/pdf,.pdf" multiple hidden data-attach><button class="urgent-toggle" type="button" data-action="toggle-urgent" title="Mark urgent: teammates' away assistants will answer it, and it stands out">🚨</button><button class="send-btn" type="submit" disabled title="Send">➤</button></div>
+    <div class="pending-atts"></div>
+    <div class="hint">Drop a PDF here or use 📎 · Enter to send · Shift+Enter for a new line · **bold**, \`code\`, - lists, @name, #topic</div>
   </form>`;
 
 async function loadChat() {
@@ -401,17 +405,44 @@ const markRead = debounce(async () => {
   api('POST', `/api/topics/${t.id}/read`, { last_id: last }).catch(() => {});
 }, 300);
 
+// Pending PDF uploads per composer, attached when the message is sent.
+const pendingFiles = new WeakMap();
+const canSend = (form) => !!$('textarea', form).value.trim() || (pendingFiles.get(form) || []).some((f) => f.id);
+function renderPending(form) {
+  const list = pendingFiles.get(form) || [];
+  $('.pending-atts', form).innerHTML = list.map((f, i) => `<span class="pending-att ${f.id ? '' : 'uploading'}">📄 ${esc(f.name)}${f.id ? '' : ' · uploading…'}<button type="button" data-action="unattach" data-i="${i}" title="Remove">✕</button></span>`).join('');
+  $('.send-btn', form).disabled = !canSend(form) || list.some((f) => !f.id);
+}
+async function uploadPdfs(form, files) {
+  const list = pendingFiles.get(form) || []; pendingFiles.set(form, list);
+  for (const file of files) {
+    if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') { toast(`${file.name} is not a PDF`); continue; }
+    if (file.size > 25 * 1048576) { toast(`${file.name} is over 25 MB`); continue; }
+    const entry = { name: file.name, id: null }; list.push(entry); renderPending(form);
+    try {
+      const res = await fetch(`/api/files?name=${encodeURIComponent(file.name)}`, { method: 'POST', headers: { Authorization: `Bearer ${S.token}`, 'Content-Type': 'application/pdf' }, body: file });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Upload failed (${res.status})`);
+      entry.id = data.file.id;
+    } catch (e) { list.splice(list.indexOf(entry), 1); fail(e); }
+    renderPending(form);
+  }
+}
+
 async function sendMessage(form) {
-  const ta = $('textarea', form); const text = ta.value.trim(); if (!text) return;
+  const ta = $('textarea', form); const text = ta.value.trim();
+  const files = (pendingFiles.get(form) || []);
+  if (files.some((f) => !f.id) || (!text && !files.length)) return;
   const kind = form.dataset.composer;
   const topicId = kind === 'thread' ? S.thread.root.topic_id : S.route.topicId;
   const urgentBtn = $('.urgent-toggle', form); const urgent = urgentBtn.classList.contains('on');
   ta.value = ''; autoresize(ta); $('.send-btn', form).disabled = true; urgentBtn.classList.remove('on');
+  pendingFiles.set(form, []); renderPending(form);
   try {
-    const { message } = await api('POST', `/api/topics/${topicId}/messages`, { body: text, parent_id: kind === 'thread' ? S.thread.root.id : undefined, urgent: urgent || undefined });
+    const { message } = await api('POST', `/api/topics/${topicId}/messages`, { body: text, parent_id: kind === 'thread' ? S.thread.root.id : undefined, urgent: urgent || undefined, attachment_ids: files.length ? files.map((f) => f.id) : undefined });
     if (kind === 'thread') { if (!S.thread.replies.some((x) => x.id === message.id)) { S.thread.replies.push(message); renderThreadMessages(true); } }
     else if (!S.messages.some((x) => x.id === message.id)) { S.messages.push(message); renderMessages(true); }
-  } catch (e) { ta.value = text; if (urgent) urgentBtn.classList.add('on'); fail(e); }
+  } catch (e) { ta.value = text; if (urgent) urgentBtn.classList.add('on'); pendingFiles.set(form, files); renderPending(form); fail(e); }
 }
 function autoresize(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 220) + 'px'; }
 
@@ -924,6 +955,8 @@ document.addEventListener('click', async (e) => {
         return toast('Prompt copied. Paste it into Claude (needs Connect AI set up).');
       }
       case 'assistant': return assistantModal();
+      case 'attach-pdf': $('input[data-attach]', el.closest('form')).click(); return;
+      case 'unattach': { const form = el.closest('form'); const list = pendingFiles.get(form) || []; const [f] = list.splice(Number(el.dataset.i), 1); renderPending(form); if (f && f.id) api('DELETE', `/api/files/${f.id}`).catch(() => {}); return; }
       case 'toggle-urgent': el.classList.toggle('on'); el.setAttribute('aria-pressed', el.classList.contains('on')); $('textarea', el.closest('form')).focus(); return;
       case 'assistant-seen': await api('POST', '/api/me/assistant/seen'); closeModal(); return;
       case 'assistant-open': closeModal(); api('POST', '/api/me/assistant/seen').catch(() => {}); return goMessage({ topic_id: Number(el.dataset.topic), id: Number(el.dataset.id), parent_id: null });
@@ -980,12 +1013,13 @@ async function saveEdit(id) {
 
 document.addEventListener('input', (e) => {
   const t = e.target;
-  if (t.matches('.composer textarea')) { autoresize(t); $('.send-btn', t.closest('form')).disabled = !t.value.trim(); }
+  if (t.matches('.composer textarea')) { autoresize(t); renderPending(t.closest('form')); }
   if (t.matches('textarea[data-edit]')) S.editDraft = t.value;
   if (t.matches('[data-note-title], [data-note-body]')) noteInput();
 });
 document.addEventListener('change', async (e) => {
   const t = e.target;
+  if (t.matches('input[data-attach]')) { const files = [...t.files]; t.value = ''; uploadPdfs(t.closest('form'), files); return; }
   if (t.matches('[data-note-topic]') && S.note) {
     try { const { note } = await api('PATCH', `/api/notes/${S.note.id}`, { topic: t.value || null }); S.note.version = note.version; S.note.topic_id = note.topic_id; toast(t.value ? `Moved to #${note.topic_name}` : 'Removed from topic'); }
     catch (err) { fail(err); }
@@ -995,6 +1029,9 @@ document.addEventListener('change', async (e) => {
     const li = t.closest('li'); if (li) li.classList.toggle('done', t.checked);
   }
 });
+document.addEventListener('dragover', (e) => { const f = e.target.closest && e.target.closest('form.composer'); if (f && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); f.classList.add('drop'); } });
+document.addEventListener('dragleave', (e) => { const f = e.target.closest && e.target.closest('form.composer'); if (f) f.classList.remove('drop'); });
+document.addEventListener('drop', (e) => { const f = e.target.closest && e.target.closest('form.composer'); if (!f) return; e.preventDefault(); f.classList.remove('drop'); uploadPdfs(f, [...e.dataTransfer.files]); });
 document.addEventListener('submit', (e) => {
   const f = e.target.closest('form.composer'); if (!f) return;
   e.preventDefault(); sendMessage(f);

@@ -3,7 +3,7 @@ FROM node:24-slim
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
-COPY server.js assistant.js ./
+COPY server.js assistant.js pdf.js ./
 COPY public ./public
 COPY mcp ./mcp
 ENV NODE_ENV=production \
