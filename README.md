@@ -20,7 +20,12 @@ Pick one:
 
 **Render (easiest).** Push this repo to GitHub, then in Render choose **New → Blueprint** and select the repo. `render.yaml` sets up everything, including a persistent disk and a random invite code. It needs the *Starter* plan (about $7/mo) because the free plan has no disk, so your data would be wiped.
 
-**Any Docker host** (Fly.io, Railway, a VPS):
+**Railway.** In Railway, choose **New Project → Deploy from GitHub repo** and pick this repo. It builds from the `Dockerfile` and uses `railway.json` for the health check. Then, on the service:
+1. **Add a volume** (right-click the service, or ⌘K → "Volume") mounted at **`/data`**. Without it, every redeploy wipes your messages.
+2. **Variables**: add `LOFT_INVITE_CODE` with a long random value. The server won't start without it. You can also set `LOFT_WORKSPACE_NAME` and `LOFT_DOWNLOAD_URL`.
+3. **Settings → Networking → Generate Domain** to get your public `https://….up.railway.app` address.
+
+**Any Docker host** (Fly.io, a VPS):
 ```bash
 docker build -t loft .
 docker run -d -p 4321:4321 -v loft-data:/data -e LOFT_INVITE_CODE=pick-a-long-secret loft
