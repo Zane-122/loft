@@ -1,0 +1,676 @@
+// Loft server: zero-dependency (Node >= 22.13, uses built-in node:sqlite).
+// Serves the web app, a JSON API, a live event stream (SSE), and the downloadable MCP server.
+import http from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT || 4321);
+const HOST = process.env.HOST || '0.0.0.0';
+const DATA_DIR = process.env.LOFT_DATA_DIR || path.join(ROOT, 'data');
+const INVITE_CODE = process.env.LOFT_INVITE_CODE || '';
+const WORKSPACE = process.env.LOFT_WORKSPACE_NAME || 'Loft';
+const DOWNLOAD_URL = process.env.LOFT_DOWNLOAD_URL || '';            // e.g. https://github.com/you/loft/releases/latest
+const TRUST_PROXY = process.env.LOFT_TRUST_PROXY === '1';           // set when running behind Render/Fly/nginx/Cloudflare
+if (process.env.LOFT_REQUIRE_INVITE === '1' && !INVITE_CODE) {
+  console.error('LOFT_REQUIRE_INVITE=1 but LOFT_INVITE_CODE is not set. Refusing to start an open workspace on the internet.');
+  process.exit(1);
+}
+const IDEA_STATUSES = ['new', 'exploring', 'doing', 'done', 'parked'];
+const COLORS = ['#e5484d', '#f76b15', '#ffb224', '#46a758', '#12a594', '#0090ff', '#3e63dd', '#8e4ec6', '#d6409f', '#8d8d86'];
+
+// ---------------------------------------------------------------- database
+fs.mkdirSync(DATA_DIR, { recursive: true });
+const db = new DatabaseSync(path.join(DATA_DIR, 'loft.db'));
+db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+db.exec(`
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  color TEXT NOT NULL,
+  token TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS topics (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  description TEXT NOT NULL DEFAULT '',
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  archived INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY,
+  topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  parent_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body TEXT NOT NULL,
+  via_ai INTEGER NOT NULL DEFAULT 0,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  edited_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_messages_topic ON messages(topic_id, parent_id, id);
+CREATE INDEX IF NOT EXISTS idx_messages_parent ON messages(parent_id, id);
+CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at);
+CREATE TABLE IF NOT EXISTS reactions (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  emoji TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (message_id, user_id, emoji)
+);
+CREATE TABLE IF NOT EXISTS reads (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  last_read_id INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, topic_id)
+);
+CREATE TABLE IF NOT EXISTS notes (
+  id INTEGER PRIMARY KEY,
+  topic_id INTEGER REFERENCES topics(id) ON DELETE SET NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL DEFAULT 1,
+  via_ai INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ideas (
+  id INTEGER PRIMARY KEY,
+  topic_id INTEGER REFERENCES topics(id) ON DELETE SET NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'new',
+  source_message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+  via_ai INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS idea_votes (
+  idea_id INTEGER NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (idea_id, user_id)
+);
+`);
+
+const now = () => Date.now();
+const q = (sql) => db.prepare(sql);
+
+// Seed a fresh workspace with a couple of topics and a welcome note.
+if (q('SELECT COUNT(*) c FROM topics').get().c === 0) {
+  const t = now();
+  const general = q('INSERT INTO topics (name, description, created_at) VALUES (?, ?, ?)')
+    .run('general', 'Company-wide chatter and announcements', t).lastInsertRowid;
+  q('INSERT INTO topics (name, description, created_at) VALUES (?, ?, ?)')
+    .run('product', 'What we are building and why', t);
+  q('INSERT INTO topics (name, description, created_at) VALUES (?, ?, ?)')
+    .run('random', 'Water cooler', t);
+  q('INSERT INTO notes (topic_id, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(
+    general, 'Welcome to Loft',
+    `# Welcome to Loft 👋
+
+Loft is chat + notes + an ideas board in one place.
+
+## How it fits together
+- **Topics** are like channels. Each topic has its own *Chat*, *Notes* and *Ideas*.
+- **Threads**: hover a message and hit 💬 to reply in a thread, so the main chat stays tidy.
+- **Notes** are shared docs everyone can edit live. Markdown works.
+- **Ideas** live on a board: New → Exploring → Doing → Done (or Parked). Turn any message into an idea with 💡.
+- **Search** everything with ⌘K / Ctrl+K.
+
+## Bring your AI
+Click **Connect AI** (bottom left) to download the Loft MCP server. Then Claude (or any MCP client) can
+summarize conversations, turn chat into notes, and organize ideas for you.
+
+- [ ] Invite the team
+- [ ] Create a topic per project
+- [ ] Connect Claude`, t, t);
+}
+
+// ---------------------------------------------------------------- helpers
+class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
+const fail = (status, message) => { throw new HttpError(status, message); };
+
+function send(res, status, data) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(data));
+}
+
+async function readBody(req) {
+  const chunks = []; let size = 0;
+  for await (const c of req) { size += c.length; if (size > 2_000_000) fail(413, 'Body too large'); chunks.push(c); }
+  if (!chunks.length) return {};
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { fail(400, 'Invalid JSON body'); }
+}
+
+const str = (v, max, field, { required = false } = {}) => {
+  if (v == null) { if (required) fail(400, `${field} is required`); return v; }
+  const s = String(v).trim();
+  if (required && !s) fail(400, `${field} is required`);
+  if (s.length > max) fail(400, `${field} is too long (max ${max} chars)`);
+  return s;
+};
+
+function slugTopic(name) {
+  const s = String(name || '').trim().replace(/^#/, '').toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9_-]/g, '').slice(0, 40);
+  if (!s) fail(400, 'Topic name must contain letters or numbers');
+  return s;
+}
+
+function resolveTopic(ref, { optional = false } = {}) {
+  if (ref == null || ref === '') { if (optional) return null; fail(400, 'topic is required'); }
+  const s = String(ref).trim().replace(/^#/, '');
+  let t = /^\d+$/.test(s) ? q('SELECT * FROM topics WHERE id = ?').get(Number(s)) : null;
+  if (!t) t = q('SELECT * FROM topics WHERE name = ? COLLATE NOCASE').get(s);
+  if (!t) fail(404, `Topic not found: ${ref}`);
+  return t;
+}
+
+function parseSince(v) {
+  if (v == null || v === '') return null;
+  if (/^\d+$/.test(String(v))) return Number(v);
+  const t = Date.parse(v); if (Number.isNaN(t)) fail(400, 'Invalid since timestamp'); return t;
+}
+
+const publicUser = (u) => u && { id: u.id, name: u.name, color: u.color };
+
+// ---------------------------------------------------------------- serializers
+const MSG_SELECT = `SELECT m.*, u.name AS user_name, u.color AS user_color, t.name AS topic_name
+  FROM messages m JOIN users u ON u.id = m.user_id JOIN topics t ON t.id = m.topic_id`;
+
+function hydrateMessages(rows) {
+  if (!rows.length) return [];
+  const ids = rows.map((r) => r.id);
+  const ph = ids.map(() => '?').join(',');
+  const reacts = q(`SELECT r.message_id, r.emoji, r.user_id, u.name FROM reactions r JOIN users u ON u.id = r.user_id
+    WHERE r.message_id IN (${ph}) ORDER BY r.created_at`).all(...ids);
+  const replies = q(`SELECT parent_id, COUNT(*) AS c, MAX(created_at) AS last FROM messages
+    WHERE parent_id IN (${ph}) GROUP BY parent_id`).all(...ids);
+  const rmap = new Map(replies.map((r) => [r.parent_id, r]));
+  return rows.map((r) => {
+    const reactions = [];
+    for (const x of reacts.filter((x) => x.message_id === r.id)) {
+      let g = reactions.find((g) => g.emoji === x.emoji);
+      if (!g) reactions.push(g = { emoji: x.emoji, users: [], user_ids: [] });
+      g.users.push(x.name); g.user_ids.push(x.user_id);
+    }
+    const rep = rmap.get(r.id);
+    return {
+      id: r.id, topic_id: r.topic_id, topic_name: r.topic_name, parent_id: r.parent_id,
+      user: { id: r.user_id, name: r.user_name, color: r.user_color },
+      body: r.body, via_ai: !!r.via_ai, pinned: !!r.pinned,
+      created_at: r.created_at, edited_at: r.edited_at,
+      reply_count: rep ? rep.c : 0, last_reply_at: rep ? rep.last : null, reactions,
+    };
+  });
+}
+const getMessage = (id) => {
+  const row = q(`${MSG_SELECT} WHERE m.id = ?`).get(Number(id));
+  if (!row) fail(404, `Message not found: ${id}`);
+  return hydrateMessages([row])[0];
+};
+
+const NOTE_SELECT = `SELECT n.*, t.name AS topic_name, cu.name AS created_by_name, uu.name AS updated_by_name
+  FROM notes n LEFT JOIN topics t ON t.id = n.topic_id LEFT JOIN users cu ON cu.id = n.created_by LEFT JOIN users uu ON uu.id = n.updated_by`;
+const noteOut = (n, full = true) => ({
+  id: n.id, topic_id: n.topic_id, topic_name: n.topic_name, title: n.title,
+  ...(full ? { body: n.body } : { excerpt: n.body.replace(/\s+/g, ' ').slice(0, 160) }),
+  version: n.version, via_ai: !!n.via_ai, created_by: n.created_by_name, updated_by: n.updated_by_name,
+  created_at: n.created_at, updated_at: n.updated_at,
+});
+const getNote = (id) => {
+  const n = q(`${NOTE_SELECT} WHERE n.id = ?`).get(Number(id));
+  if (!n) fail(404, `Note not found: ${id}`);
+  return noteOut(n);
+};
+
+const IDEA_SELECT = `SELECT i.*, t.name AS topic_name, u.name AS created_by_name,
+  (SELECT group_concat(v.user_id, ',') FROM idea_votes v WHERE v.idea_id = i.id) AS voter_ids,
+  (SELECT group_concat(vu.name, ', ') FROM idea_votes v JOIN users vu ON vu.id = v.user_id WHERE v.idea_id = i.id) AS voter_names,
+  sm.body AS source_body, sm.topic_id AS source_topic_id
+  FROM ideas i LEFT JOIN topics t ON t.id = i.topic_id LEFT JOIN users u ON u.id = i.created_by
+  LEFT JOIN messages sm ON sm.id = i.source_message_id`;
+const ideaOut = (i) => ({
+  id: i.id, topic_id: i.topic_id, topic_name: i.topic_name, title: i.title, body: i.body, status: i.status,
+  source_message_id: i.source_message_id, source_excerpt: i.source_body ? i.source_body.slice(0, 200) : null,
+  via_ai: !!i.via_ai, created_by: i.created_by_name, created_at: i.created_at, updated_at: i.updated_at,
+  voter_ids: i.voter_ids ? String(i.voter_ids).split(',').map(Number) : [],
+  voters: i.voter_names ? String(i.voter_names).split(', ') : [],
+});
+const getIdea = (id) => {
+  const i = q(`${IDEA_SELECT} WHERE i.id = ?`).get(Number(id));
+  if (!i) fail(404, `Idea not found: ${id}`);
+  return ideaOut(i);
+};
+
+function topicRows(userId) {
+  return q(`SELECT t.*,
+    (SELECT COUNT(*) FROM messages m WHERE m.topic_id = t.id AND m.parent_id IS NULL) AS message_count,
+    (SELECT MAX(created_at) FROM messages m WHERE m.topic_id = t.id) AS last_activity,
+    (SELECT COUNT(*) FROM messages m WHERE m.topic_id = t.id AND m.parent_id IS NULL AND m.user_id != ?
+       AND m.id > COALESCE((SELECT last_read_id FROM reads r WHERE r.user_id = ? AND r.topic_id = t.id), 0)) AS unread,
+    (SELECT COUNT(*) FROM notes n WHERE n.topic_id = t.id) AS note_count,
+    (SELECT COUNT(*) FROM ideas i WHERE i.topic_id = t.id AND i.status NOT IN ('done','parked')) AS open_ideas
+    FROM topics t ORDER BY t.archived, t.name`).all(userId, userId)
+    .map((t) => ({ ...t, archived: !!t.archived }));
+}
+const topicOut = (id) => {
+  const t = q('SELECT * FROM topics WHERE id = ?').get(id);
+  return { ...t, archived: !!t.archived };
+};
+
+// ---------------------------------------------------------------- live events (SSE)
+const clients = new Set();
+function broadcast(type, data) {
+  const payload = `data: ${JSON.stringify({ type, ...data })}\n\n`;
+  for (const c of clients) c.res.write(payload);
+}
+const onlineIds = () => [...new Set([...clients].map((c) => c.userId))];
+setInterval(() => { for (const c of clients) c.res.write(': ping\n\n'); }, 25_000).unref();
+
+// ---------------------------------------------------------------- routes
+const routes = [];
+const route = (method, pattern, handler, { auth = true } = {}) => {
+  const keys = [];
+  const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '$');
+  routes.push({ method, re, keys, handler, auth });
+};
+
+route('GET', '/api/config', () => ({ app: 'loft', workspace: WORKSPACE, invite_required: !!INVITE_CODE, idea_statuses: IDEA_STATUSES, download_url: DOWNLOAD_URL }), { auth: false });
+
+// Signed-in members can see the invite code so they can bring teammates in.
+route('GET', '/api/invite', () => ({ code: INVITE_CODE || null, download_url: DOWNLOAD_URL }));
+
+// Basic brute-force protection for the join endpoint (per client IP).
+const joinAttempts = new Map();
+function clientIp(req) {
+  const fwd = TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || req.socket.remoteAddress || '?';
+}
+// Only failed invite codes count, so a whole office behind one IP can still join.
+function rateLimitJoin(req) {
+  const t = now();
+  const list = (joinAttempts.get(clientIp(req)) || []).filter((x) => t - x < 10 * 60_000);
+  if (list.length >= 10) fail(429, 'Too many wrong invite codes. Try again in a few minutes.');
+}
+function noteFailedJoin(req) {
+  const ip = clientIp(req);
+  joinAttempts.set(ip, [...(joinAttempts.get(ip) || []), now()]);
+}
+setInterval(() => { const t = now(); for (const [k, v] of joinAttempts) if (v.every((x) => t - x > 10 * 60_000)) joinAttempts.delete(k); }, 60_000).unref();
+const sameSecret = (a, b) => {
+  const ha = crypto.createHash('sha256').update(String(a ?? '')).digest();
+  const hb = crypto.createHash('sha256').update(String(b ?? '')).digest();
+  return crypto.timingSafeEqual(ha, hb);
+};
+
+route('POST', '/api/join', ({ req, body }) => {
+  rateLimitJoin(req);
+  const name = str(body.name, 32, 'name', { required: true });
+  if (!/^[\p{L}\p{N} ._-]+$/u.test(name)) fail(400, 'Name can contain letters, numbers, spaces, dots, dashes and underscores');
+  if (INVITE_CODE && !sameSecret(String(body.invite || '').trim(), INVITE_CODE)) { noteFailedJoin(req); fail(403, 'Wrong invite code'); }
+  const existing = q('SELECT * FROM users WHERE name = ? COLLATE NOCASE').get(name);
+  if (existing) {
+    // Small-team trust model: rejoining with the same name needs that user's recovery token.
+    if (body.token && body.token === existing.token) return { user: publicUser(existing), token: existing.token };
+    fail(409, 'That name is taken. Pick another, or sign in on the device you used before.');
+  }
+  const token = crypto.randomBytes(24).toString('hex');
+  const color = COLORS[q('SELECT COUNT(*) c FROM users').get().c % COLORS.length];
+  const id = q('INSERT INTO users (name, color, token, created_at) VALUES (?, ?, ?, ?)').run(name, color, token, now()).lastInsertRowid;
+  const user = publicUser(q('SELECT * FROM users WHERE id = ?').get(id));
+  broadcast('user.joined', { user });
+  return { user, token };
+}, { auth: false });
+
+route('GET', '/api/me', ({ user }) => ({ user: publicUser(user) }));
+route('GET', '/api/users', () => ({ users: q('SELECT id, name, color FROM users ORDER BY name').all(), online: onlineIds() }));
+
+// Topics
+route('GET', '/api/topics', ({ user }) => ({ topics: topicRows(user.id) }));
+route('POST', '/api/topics', ({ user, body }) => {
+  const name = slugTopic(body.name);
+  if (q('SELECT 1 FROM topics WHERE name = ? COLLATE NOCASE').get(name)) fail(409, `#${name} already exists`);
+  const description = str(body.description, 300, 'description') || '';
+  const id = q('INSERT INTO topics (name, description, created_by, created_at) VALUES (?, ?, ?, ?)').run(name, description, user.id, now()).lastInsertRowid;
+  const topic = topicOut(id);
+  broadcast('topic.changed', { topic });
+  return { topic };
+});
+route('PATCH', '/api/topics/:topic', ({ params, body }) => {
+  const t = resolveTopic(params.topic);
+  if (body.name != null) {
+    const name = slugTopic(body.name);
+    const clash = q('SELECT id FROM topics WHERE name = ? COLLATE NOCASE').get(name);
+    if (clash && clash.id !== t.id) fail(409, `#${name} already exists`);
+    q('UPDATE topics SET name = ? WHERE id = ?').run(name, t.id);
+  }
+  if (body.description != null) q('UPDATE topics SET description = ? WHERE id = ?').run(str(body.description, 300, 'description'), t.id);
+  if (body.archived != null) q('UPDATE topics SET archived = ? WHERE id = ?').run(body.archived ? 1 : 0, t.id);
+  const topic = topicOut(t.id);
+  broadcast('topic.changed', { topic });
+  return { topic };
+});
+
+// Messages
+route('GET', '/api/topics/:topic/messages', ({ params, query }) => {
+  const t = resolveTopic(params.topic);
+  const limit = Math.min(Math.max(Number(query.get('limit')) || 100, 1), 500);
+  const before = Number(query.get('before')) || null;
+  const since = parseSince(query.get('since'));
+  const args = [t.id]; let where = 'm.topic_id = ? AND m.parent_id IS NULL';
+  if (before) { where += ' AND m.id < ?'; args.push(before); }
+  if (since) { where += ' AND (m.created_at >= ? OR EXISTS (SELECT 1 FROM messages r WHERE r.parent_id = m.id AND r.created_at >= ?))'; args.push(since, since); }
+  const rows = q(`${MSG_SELECT} WHERE ${where} ORDER BY m.id DESC LIMIT ?`).all(...args, limit).reverse();
+  const messages = hydrateMessages(rows);
+  if (query.get('include_replies') === '1' && messages.length) {
+    const ph = messages.map(() => '?').join(',');
+    const reps = hydrateMessages(q(`${MSG_SELECT} WHERE m.parent_id IN (${ph}) ORDER BY m.id`).all(...messages.map((m) => m.id)));
+    for (const m of messages) m.replies = reps.filter((r) => r.parent_id === m.id);
+  }
+  return { topic: topicOut(t.id), messages, has_more: rows.length === limit };
+});
+
+route('POST', '/api/topics/:topic/messages', ({ params, user, body, viaAi }) => {
+  const t = resolveTopic(params.topic);
+  const text = str(body.body, 10000, 'body', { required: true });
+  let parentId = null;
+  if (body.parent_id != null) {
+    const p = q('SELECT id, topic_id, parent_id FROM messages WHERE id = ?').get(Number(body.parent_id));
+    if (!p) fail(404, `Thread not found: ${body.parent_id}`);
+    parentId = p.parent_id || p.id; // replying to a reply goes into the same thread
+    const root = q('SELECT topic_id FROM messages WHERE id = ?').get(parentId);
+    if (root.topic_id !== t.id) fail(400, 'That thread belongs to another topic');
+  }
+  const id = q('INSERT INTO messages (topic_id, parent_id, user_id, body, via_ai, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(t.id, parentId, user.id, text, viaAi ? 1 : 0, now()).lastInsertRowid;
+  const message = getMessage(id);
+  broadcast('message.created', { message });
+  if (parentId) broadcast('message.updated', { message: getMessage(parentId) });
+  return { message };
+});
+
+route('GET', '/api/messages/:id', ({ params }) => ({ message: getMessage(params.id) }));
+route('GET', '/api/messages/:id/thread', ({ params }) => {
+  const m = getMessage(params.id);
+  const root = m.parent_id ? getMessage(m.parent_id) : m;
+  const replies = hydrateMessages(q(`${MSG_SELECT} WHERE m.parent_id = ? ORDER BY m.id`).all(root.id));
+  return { root, replies };
+});
+route('PATCH', '/api/messages/:id', ({ params, user, body }) => {
+  const m = getMessage(params.id);
+  if (body.body != null) {
+    if (m.user.id !== user.id) fail(403, 'You can only edit your own messages');
+    q('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?').run(str(body.body, 10000, 'body', { required: true }), now(), m.id);
+  }
+  if (body.pinned != null) q('UPDATE messages SET pinned = ? WHERE id = ?').run(body.pinned ? 1 : 0, m.id);
+  const message = getMessage(m.id);
+  broadcast('message.updated', { message });
+  return { message };
+});
+route('DELETE', '/api/messages/:id', ({ params, user }) => {
+  const m = getMessage(params.id);
+  if (m.user.id !== user.id) fail(403, 'You can only delete your own messages');
+  q('DELETE FROM messages WHERE id = ?').run(m.id);
+  broadcast('message.deleted', { id: m.id, topic_id: m.topic_id, parent_id: m.parent_id });
+  if (m.parent_id) broadcast('message.updated', { message: getMessage(m.parent_id) });
+  return { ok: true };
+});
+route('POST', '/api/messages/:id/reactions', ({ params, user, body }) => {
+  const m = getMessage(params.id);
+  const emoji = str(body.emoji, 16, 'emoji', { required: true });
+  const had = q('SELECT 1 FROM reactions WHERE message_id = ? AND user_id = ? AND emoji = ?').get(m.id, user.id, emoji);
+  if (had) q('DELETE FROM reactions WHERE message_id = ? AND user_id = ? AND emoji = ?').run(m.id, user.id, emoji);
+  else q('INSERT INTO reactions (message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)').run(m.id, user.id, emoji, now());
+  const message = getMessage(m.id);
+  broadcast('message.updated', { message });
+  return { message };
+});
+route('POST', '/api/topics/:topic/read', ({ params, user, body }) => {
+  const t = resolveTopic(params.topic);
+  const last = Number(body.last_id) || q('SELECT COALESCE(MAX(id),0) m FROM messages WHERE topic_id = ?').get(t.id).m;
+  q(`INSERT INTO reads (user_id, topic_id, last_read_id) VALUES (?, ?, ?)
+     ON CONFLICT(user_id, topic_id) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`).run(user.id, t.id, last);
+  return { ok: true };
+});
+route('GET', '/api/pins', ({ query }) => {
+  const t = resolveTopic(query.get('topic'), { optional: true });
+  const rows = t ? q(`${MSG_SELECT} WHERE m.pinned = 1 AND m.topic_id = ? ORDER BY m.id DESC`).all(t.id)
+    : q(`${MSG_SELECT} WHERE m.pinned = 1 ORDER BY m.id DESC`).all();
+  return { messages: hydrateMessages(rows) };
+});
+
+// Notes
+route('GET', '/api/notes', ({ query }) => {
+  const t = resolveTopic(query.get('topic'), { optional: true });
+  const rows = t ? q(`${NOTE_SELECT} WHERE n.topic_id = ? ORDER BY n.updated_at DESC`).all(t.id)
+    : q(`${NOTE_SELECT} ORDER BY n.updated_at DESC`).all();
+  return { notes: rows.map((n) => noteOut(n, false)) };
+});
+route('GET', '/api/notes/:id', ({ params }) => ({ note: getNote(params.id) }));
+route('POST', '/api/notes', ({ user, body, viaAi, origin }) => {
+  const title = str(body.title, 200, 'title') || 'Untitled';
+  const text = str(body.body, 200000, 'body') || '';
+  const t = resolveTopic(body.topic ?? body.topic_id, { optional: true });
+  const ts = now();
+  const id = q('INSERT INTO notes (topic_id, title, body, via_ai, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(t ? t.id : null, title, text, viaAi ? 1 : 0, user.id, user.id, ts, ts).lastInsertRowid;
+  const note = getNote(id);
+  broadcast('note.changed', { note, by: user.id, origin });
+  return { note };
+});
+route('PATCH', '/api/notes/:id', ({ params, user, body, viaAi, origin }) => {
+  const cur = getNote(params.id);
+  if (body.base_version != null && Number(body.base_version) !== cur.version) {
+    throw Object.assign(new HttpError(409, 'This note was changed by someone else'), { extra: { note: cur } });
+  }
+  let title = cur.title, text = cur.body, topicId = cur.topic_id;
+  if (body.title != null) title = str(body.title, 200, 'title') || 'Untitled';
+  if (body.body != null) {
+    const incoming = String(body.body);
+    if (body.mode === 'append') text = cur.body ? `${cur.body.replace(/\s+$/, '')}\n\n${incoming}` : incoming;
+    else if (body.mode === 'prepend') text = cur.body ? `${incoming}\n\n${cur.body}` : incoming;
+    else text = incoming;
+    if (text.length > 200000) fail(400, 'Note is too long');
+  }
+  if (body.topic !== undefined || body.topic_id !== undefined) {
+    const t = resolveTopic(body.topic ?? body.topic_id, { optional: true });
+    topicId = t ? t.id : null;
+  }
+  q('UPDATE notes SET title = ?, body = ?, topic_id = ?, version = version + 1, updated_by = ?, updated_at = ?, via_ai = CASE WHEN ? THEN 1 ELSE via_ai END WHERE id = ?')
+    .run(title, text, topicId, user.id, now(), viaAi ? 1 : 0, cur.id);
+  const note = getNote(cur.id);
+  broadcast('note.changed', { note, by: user.id, origin });
+  return { note };
+});
+route('DELETE', '/api/notes/:id', ({ params }) => {
+  const n = getNote(params.id);
+  q('DELETE FROM notes WHERE id = ?').run(n.id);
+  broadcast('note.deleted', { id: n.id, topic_id: n.topic_id });
+  return { ok: true };
+});
+
+// Ideas
+route('GET', '/api/ideas', ({ query }) => {
+  const t = resolveTopic(query.get('topic'), { optional: true });
+  const status = query.get('status');
+  const where = []; const args = [];
+  if (t) { where.push('i.topic_id = ?'); args.push(t.id); }
+  if (status) { if (!IDEA_STATUSES.includes(status)) fail(400, `status must be one of ${IDEA_STATUSES.join(', ')}`); where.push('i.status = ?'); args.push(status); }
+  const rows = q(`${IDEA_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY i.updated_at DESC`).all(...args);
+  return { ideas: rows.map(ideaOut) };
+});
+route('GET', '/api/ideas/:id', ({ params }) => ({ idea: getIdea(params.id) }));
+route('POST', '/api/ideas', ({ user, body, viaAi }) => {
+  const title = str(body.title, 200, 'title', { required: true });
+  const text = str(body.body, 20000, 'body') || '';
+  const status = body.status || 'new';
+  if (!IDEA_STATUSES.includes(status)) fail(400, `status must be one of ${IDEA_STATUSES.join(', ')}`);
+  let t = resolveTopic(body.topic ?? body.topic_id, { optional: true });
+  let src = null;
+  if (body.source_message_id != null) {
+    src = q('SELECT id, topic_id FROM messages WHERE id = ?').get(Number(body.source_message_id));
+    if (!src) fail(404, `Message not found: ${body.source_message_id}`);
+    if (!t) t = { id: src.topic_id };
+  }
+  const ts = now();
+  const id = q('INSERT INTO ideas (topic_id, title, body, status, source_message_id, via_ai, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(t ? t.id : null, title, text, status, src ? src.id : null, viaAi ? 1 : 0, user.id, ts, ts).lastInsertRowid;
+  const idea = getIdea(id);
+  broadcast('idea.changed', { idea });
+  return { idea };
+});
+route('PATCH', '/api/ideas/:id', ({ params, body }) => {
+  const cur = getIdea(params.id);
+  const title = body.title != null ? str(body.title, 200, 'title', { required: true }) : cur.title;
+  const text = body.body != null ? str(body.body, 20000, 'body') : cur.body;
+  const status = body.status ?? cur.status;
+  if (!IDEA_STATUSES.includes(status)) fail(400, `status must be one of ${IDEA_STATUSES.join(', ')}`);
+  let topicId = cur.topic_id;
+  if (body.topic !== undefined || body.topic_id !== undefined) {
+    const t = resolveTopic(body.topic ?? body.topic_id, { optional: true }); topicId = t ? t.id : null;
+  }
+  q('UPDATE ideas SET title = ?, body = ?, status = ?, topic_id = ?, updated_at = ? WHERE id = ?').run(title, text, status, topicId, now(), cur.id);
+  const idea = getIdea(cur.id);
+  broadcast('idea.changed', { idea });
+  return { idea };
+});
+route('POST', '/api/ideas/:id/vote', ({ params, user }) => {
+  const cur = getIdea(params.id);
+  if (cur.voter_ids.includes(user.id)) q('DELETE FROM idea_votes WHERE idea_id = ? AND user_id = ?').run(cur.id, user.id);
+  else q('INSERT INTO idea_votes (idea_id, user_id) VALUES (?, ?)').run(cur.id, user.id);
+  const idea = getIdea(cur.id);
+  broadcast('idea.changed', { idea });
+  return { idea };
+});
+route('DELETE', '/api/ideas/:id', ({ params }) => {
+  const cur = getIdea(params.id);
+  q('DELETE FROM ideas WHERE id = ?').run(cur.id);
+  broadcast('idea.deleted', { id: cur.id });
+  return { ok: true };
+});
+
+// Search + activity (both heavily used by the MCP server)
+route('GET', '/api/search', ({ query }) => {
+  const term = str(query.get('q'), 200, 'q', { required: true });
+  const like = `%${term.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
+  const limit = Math.min(Number(query.get('limit')) || 30, 100);
+  const t = resolveTopic(query.get('topic'), { optional: true });
+  const tf = t ? ' AND m.topic_id = ' + t.id : '';
+  const messages = hydrateMessages(q(`${MSG_SELECT} WHERE m.body LIKE ? ESCAPE '\\'${tf} ORDER BY m.id DESC LIMIT ?`).all(like, limit));
+  const ntf = t ? ' AND n.topic_id = ' + t.id : '';
+  const notes = q(`${NOTE_SELECT} WHERE (n.title LIKE ? ESCAPE '\\' OR n.body LIKE ? ESCAPE '\\')${ntf} ORDER BY n.updated_at DESC LIMIT ?`).all(like, like, limit).map((n) => noteOut(n, false));
+  const itf = t ? ' AND i.topic_id = ' + t.id : '';
+  const ideas = q(`${IDEA_SELECT} WHERE (i.title LIKE ? ESCAPE '\\' OR i.body LIKE ? ESCAPE '\\')${itf} ORDER BY i.updated_at DESC LIMIT ?`).all(like, like, limit).map(ideaOut);
+  return { messages, notes, ideas };
+});
+
+route('GET', '/api/activity', ({ query }) => {
+  const hours = Math.min(Math.max(Number(query.get('hours')) || 24, 1), 24 * 90);
+  const since = parseSince(query.get('since')) ?? now() - hours * 3600_000;
+  const t = resolveTopic(query.get('topic'), { optional: true });
+  const rows = t ? q(`${MSG_SELECT} WHERE m.created_at >= ? AND m.topic_id = ? ORDER BY m.id LIMIT 2000`).all(since, t.id)
+    : q(`${MSG_SELECT} WHERE m.created_at >= ? ORDER BY m.id LIMIT 2000`).all(since);
+  const msgs = hydrateMessages(rows);
+  // Pull in thread roots that are older than the window so replies keep their context.
+  const missingRoots = [...new Set(msgs.filter((m) => m.parent_id && !msgs.some((x) => x.id === m.parent_id)).map((m) => m.parent_id))];
+  const roots = missingRoots.length ? hydrateMessages(q(`${MSG_SELECT} WHERE m.id IN (${missingRoots.map(() => '?').join(',')})`).all(...missingRoots)) : [];
+  const byTopic = new Map();
+  for (const m of [...roots.map((r) => ({ ...r, before_window: true })), ...msgs]) {
+    if (!byTopic.has(m.topic_id)) byTopic.set(m.topic_id, { topic: { id: m.topic_id, name: m.topic_name }, messages: [] });
+    byTopic.get(m.topic_id).messages.push(m);
+  }
+  for (const g of byTopic.values()) g.messages.sort((a, b) => a.id - b.id);
+  const notes = (t ? q(`${NOTE_SELECT} WHERE n.updated_at >= ? AND n.topic_id = ? ORDER BY n.updated_at DESC`).all(since, t.id)
+    : q(`${NOTE_SELECT} WHERE n.updated_at >= ? ORDER BY n.updated_at DESC`).all(since)).map((n) => noteOut(n, false));
+  const ideas = (t ? q(`${IDEA_SELECT} WHERE i.updated_at >= ? AND i.topic_id = ? ORDER BY i.updated_at DESC`).all(since, t.id)
+    : q(`${IDEA_SELECT} WHERE i.updated_at >= ? ORDER BY i.updated_at DESC`).all(since)).map(ideaOut);
+  return { since, topics: [...byTopic.values()], notes, ideas };
+});
+
+// MCP download: the script with this server's URL and the caller's token baked in.
+route('GET', '/api/mcp/script', ({ req, user }) => {
+  const src = fs.readFileSync(path.join(ROOT, 'mcp', 'loft-mcp.js'), 'utf8');
+  const proto = req.headers['x-forwarded-proto'] || 'http';
+  const url = `${proto}://${req.headers.host}`;
+  const out = src.replace('"%%LOFT_URL%%"', JSON.stringify(url)).replace('"%%LOFT_TOKEN%%"', JSON.stringify(user.token));
+  return { raw: out, type: 'application/javascript; charset=utf-8', filename: 'loft-mcp.js' };
+});
+
+// ---------------------------------------------------------------- static files
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
+function serveStatic(req, res, pathname) {
+  const pub = path.join(ROOT, 'public');
+  let file = path.normalize(path.join(pub, decodeURIComponent(pathname)));
+  if (!file.startsWith(pub)) { res.writeHead(403); return res.end(); }
+  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(pub, 'index.html');
+  res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+  fs.createReadStream(file).pipe(res);
+}
+
+// ---------------------------------------------------------------- server
+const userByToken = (token) => (token ? q('SELECT * FROM users WHERE token = ?').get(token) : null);
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  // Security headers for everything we serve.
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  if (TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https') res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+  try {
+    if (url.pathname === '/healthz') return send(res, 200, { ok: true });
+    if (url.pathname === '/api/events') {
+      const user = userByToken(url.searchParams.get('token'));
+      if (!user) return send(res, 401, { error: 'Not signed in' });
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+      res.write(': connected\n\n');
+      const client = { res, userId: user.id };
+      clients.add(client);
+      broadcast('presence', { online: onlineIds() });
+      req.on('close', () => { clients.delete(client); broadcast('presence', { online: onlineIds() }); });
+      return;
+    }
+    if (url.pathname === '/mcp/loft-mcp.js') {
+      // Plain copy without credentials (configure with LOFT_URL / LOFT_TOKEN env vars).
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Content-Disposition': 'attachment; filename="loft-mcp.js"' });
+      return fs.createReadStream(path.join(ROOT, 'mcp', 'loft-mcp.js')).pipe(res);
+    }
+    if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url.pathname);
+
+    const r = routes.find((r) => r.method === req.method && r.re.test(url.pathname));
+    if (!r) return send(res, 404, { error: 'Not found' });
+    const m = url.pathname.match(r.re);
+    const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+    const auth = req.headers.authorization || '';
+    const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+    const user = userByToken(token);
+    if (r.auth && !user) return send(res, 401, { error: 'Not signed in (missing or invalid token)' });
+    const body = ['POST', 'PATCH', 'PUT'].includes(req.method) ? await readBody(req) : {};
+    const viaAi = String(req.headers['x-loft-client'] || '').toLowerCase() === 'mcp';
+    const origin = String(req.headers['x-loft-session'] || '').slice(0, 64) || null;
+    const out = await r.handler({ req, res, params, query: url.searchParams, user, body, viaAi, origin });
+    if (out && out.raw != null) {
+      res.writeHead(200, { 'Content-Type': out.type, 'Content-Disposition': `attachment; filename="${out.filename}"`, 'Cache-Control': 'no-store' });
+      return res.end(out.raw);
+    }
+    send(res, 200, out);
+  } catch (err) {
+    if (err instanceof HttpError) return send(res, err.status, { error: err.message, ...(err.extra || {}) });
+    console.error(err);
+    send(res, 500, { error: 'Server error' });
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`\n  Loft is running → http://localhost:${PORT}`);
+  console.log(`  Data: ${path.join(DATA_DIR, 'loft.db')}${INVITE_CODE ? '   (invite code required)' : ''}\n`);
+});

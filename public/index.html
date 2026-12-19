@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Loft</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235b5bd6'/><path d='M9 22V10h3v9.5h7V22z' fill='white'/></svg>">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="join" class="join" hidden>
+    <form class="join-card" id="join-form">
+      <div class="logo-mark">L</div>
+      <h1>Join <span id="join-workspace">Loft</span></h1>
+      <p class="muted">Chat, notes and ideas for your team, in one place.</p>
+      <label>Your name<input name="name" maxlength="32" autocomplete="nickname" required autofocus placeholder="e.g. Maya"></label>
+      <label id="invite-row" hidden>Invite code<input name="invite" autocomplete="off"></label>
+      <button class="btn primary" type="submit">Join workspace</button>
+      <p class="error" id="join-error"></p>
+      <details class="muted small">
+        <summary>Already have a sign-in key?</summary>
+        <div class="row"><input name="key" placeholder="Paste your key" autocomplete="off"><button class="btn" type="button" id="key-signin">Sign in</button></div>
+      </details>
+    </form>
+  </div>
+
+  <div id="app" class="app" hidden>
+    <aside class="sidebar">
+      <div class="ws">
+        <div class="logo-mark sm">L</div>
+        <div class="ws-name" id="ws-name">Loft</div>
+      </div>
+      <button class="side-search" data-action="open-search"><span>Search</span><kbd>⌘K</kbd></button>
+      <nav class="side-nav">
+        <a href="#/notes" class="side-link" data-nav="notes">📝 All notes</a>
+        <a href="#/ideas" class="side-link" data-nav="ideas">💡 Ideas board</a>
+        <a href="#/pins" class="side-link" data-nav="pins">📌 Pinned</a>
+      </nav>
+      <div class="side-section">
+        <span>Topics</span>
+        <button class="icon-btn" title="New topic" data-action="new-topic">＋</button>
+      </div>
+      <nav id="topic-list" class="topic-list"></nav>
+      <div class="side-section"><span>Team</span></div>
+      <div id="team-list" class="team-list"></div>
+      <div class="side-bottom">
+        <button class="btn invite-btn" data-action="invite">＋ Invite teammates</button>
+        <button class="btn ai-btn" data-action="connect-ai">✦ Connect AI</button>
+        <div class="me" id="me"></div>
+      </div>
+    </aside>
+    <main class="main">
+      <header class="main-header" id="main-header"></header>
+      <div class="main-body" id="main-body"></div>
+    </main>
+    <section class="thread-panel" id="thread-panel" hidden></section>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast" class="toast" hidden></div>
+  <script src="/markdown.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

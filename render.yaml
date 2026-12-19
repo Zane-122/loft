@@ -1,0 +1,19 @@
+# One-click deploy on Render: https://render.com/deploy
+# The persistent disk (your messages and notes) needs a paid instance type such as "starter".
+services:
+  - type: web
+    name: loft
+    runtime: docker
+    plan: starter
+    healthCheckPath: /healthz
+    disk:
+      name: loft-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: LOFT_INVITE_CODE
+        generateValue: true
+      - key: LOFT_WORKSPACE_NAME
+        value: Loft
+      - key: LOFT_DOWNLOAD_URL
+        sync: false

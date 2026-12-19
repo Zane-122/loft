@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
+  <title>Loft</title>
+  <link rel="stylesheet" href="setup.css">
+</head>
+<body>
+  <form class="card" id="form">
+    <div class="logo">L</div>
+    <h1>Connect to your workspace</h1>
+    <p>Paste the invite link a teammate sent you, or your workspace address.</p>
+    <input id="url" placeholder="https://loft.yourteam.com/?invite=…" autocomplete="off" spellcheck="false" autofocus>
+    <button id="go" type="submit">Continue</button>
+    <p class="error" id="error"></p>
+    <p class="hint">Setting up for your team? Deploy a Loft server first (see the README on GitHub), then share its link.</p>
+  </form>
+  <script src="setup.js"></script>
+</body>
+</html>

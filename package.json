@@ -1,0 +1,15 @@
+{
+  "name": "loft",
+  "version": "1.0.0",
+  "description": "Loft: a team messaging + collaborative notes app for small startup teams, with an MCP server for AI assistants.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "mcp": "node mcp/loft-mcp.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "license": "MIT"
+}

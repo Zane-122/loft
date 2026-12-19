@@ -1,0 +1,39 @@
+{
+  "name": "loft-desktop",
+  "productName": "Loft",
+  "version": "1.0.0",
+  "description": "Desktop app for Loft: team chat, shared notes and an ideas board.",
+  "type": "commonjs",
+  "main": "main.js",
+  "homepage": "https://github.com/OWNER/loft",
+  "author": "Loft contributors",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "icon": "node scripts/make-icon.js",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder --publish never"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "app.loft.desktop",
+    "productName": "Loft",
+    "artifactName": "Loft-${version}-${os}-${arch}.${ext}",
+    "files": ["main.js", "preload.js", "setup.html", "setup.js", "setup.css", "build/icon.png", "package.json"],
+    "directories": { "buildResources": "build", "output": "dist" },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": [{ "target": "dmg", "arch": ["universal"] }]
+    },
+    "win": { "target": [{ "target": "nsis", "arch": ["x64", "arm64"] }] },
+    "nsis": { "oneClick": true, "perMachine": false },
+    "linux": {
+      "target": ["AppImage", "deb"],
+      "category": "Network;Chat",
+      "maintainer": "Loft contributors"
+    }
+  }
+}

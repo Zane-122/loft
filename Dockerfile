@@ -1,0 +1,16 @@
+# Loft server. Zero npm dependencies; needs Node >= 22.13 for node:sqlite.
+FROM node:24-slim
+WORKDIR /app
+COPY package.json server.js ./
+COPY public ./public
+COPY mcp ./mcp
+ENV NODE_ENV=production \
+    PORT=4321 \
+    LOFT_DATA_DIR=/data \
+    LOFT_TRUST_PROXY=1 \
+    LOFT_REQUIRE_INVITE=1
+RUN mkdir -p /data
+VOLUME ["/data"]
+EXPOSE 4321
+HEALTHCHECK --interval=30s --timeout=5s CMD node -e "fetch('http://localhost:'+process.env.PORT+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["node", "server.js"]
