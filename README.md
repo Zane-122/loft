@@ -22,7 +22,7 @@ Pick one:
 
 **Railway.** In Railway, choose **New Project → Deploy from GitHub repo** and pick this repo. It builds from the `Dockerfile` and uses `railway.json` for the health check. Then, on the service:
 1. **Add a volume** (right-click the service, or ⌘K → "Volume") mounted at **`/data`**. Without it, every redeploy wipes your messages.
-2. **Variables**: add `LOFT_INVITE_CODE` with a long random value. The server won't start without it. You can also set `LOFT_WORKSPACE_NAME` and `LOFT_DOWNLOAD_URL`. Add `ANTHROPIC_API_KEY` to turn on the away assistant.
+2. **Variables**: add `LOFT_INVITE_CODE` with a long random value. The server won't start without it. You can also set `LOFT_WORKSPACE_NAME` and `LOFT_DOWNLOAD_URL`.
 3. **Settings → Networking → Generate Domain** to get your public `https://….up.railway.app` address.
 
 **Any Docker host** (Fly.io, a VPS):
@@ -93,7 +93,6 @@ Send the invite link. Teammates either open it in a browser, or install the desk
 | **Ideas board** | New → Exploring → Doing → Done / Parked. Drag cards between columns and upvote them. |
 | **Search** | ⌘K / Ctrl+K across messages, notes and ideas. |
 | **Urgent** | Tap 🚨 in the message box to mark a message urgent. It gets a red marker and badge. |
-| **Away assistant** | Optional, per person. When someone @mentions you while you're away, Claude answers in the thread for you (see below). |
 | **Desktop** | Native notifications for @mentions and thread replies, an unread count on the dock/taskbar icon, and remembered window size. |
 
 ## Connect Claude (MCP)
@@ -120,22 +119,7 @@ Calendar times use your timezone (from the connector URL or header, or your comp
 
 Anything the AI writes is labelled **✦ via AI**.
 
-## Away assistant
-
-Each person can turn this on in **🤖 Away assistant** (bottom left): **Off**, **Urgent mentions only**, or **All mentions**, and optionally "only when I'm offline". When someone @mentions you and you're away, the server asks Claude to reply in that thread for you:
-
-- Every reply is labelled **🤖 away assistant** and starts with "*Name*'s away assistant — not *Name*". It's never presented as you.
-- It answers from what Loft knows about **you**: your messages from the last 90 days (all topics), older messages of yours that match the question, notes you wrote or edited, ideas you added, events on the calendar you are attending (next 3 weeks), and your standing notes. It also reads the thread and topic for what's being asked. It's told never to commit you to anything or make decisions for you.
-- Every reply shows a **confidence score** (0–100%): high when you said it directly, medium for a reasonable inference from what you said, low for a guess.
-- Every reply ends with "⏳ Please wait for *Name* to come back and confirm before acting on this." 
-- "Urgent" means the sender tapped 🚨, or Claude judges it urgent (something broken, blocked, customer-facing or due today).
-- It replies at most once per thread, at most 20 times a day per person, and never to other bots. You can delete any of its replies.
-- When you come back, a "While you were away" summary lists what it said.
-- You can give it standing notes, such as "On vacation until Monday. Sam covers billing."
-
-**Setup (whoever hosts the server):** add an `ANTHROPIC_API_KEY` variable on Railway/Render (create a key at [console.anthropic.com](https://console.anthropic.com)). Without one, the setting shows as unavailable. Usage is billed to that Anthropic account. Each reply is one Claude request.
-
-Privacy: when it runs, the context above is sent to Anthropic's API.
+Once an AI app connects, the **Connect AI** button turns green and reads **AI connected**. Its dialog lists each connected app and when it was last used. "Connected" means the app used your key in the last 30 days.
 
 ## Server settings (env vars)
 
@@ -147,9 +131,6 @@ Privacy: when it runs, the context above is sent to Anthropic's API.
 | `LOFT_DOWNLOAD_URL` | *(none)* | Desktop download link shown in the invite dialog |
 | `LOFT_TRUST_PROXY` | `1` in Docker | Trust `X-Forwarded-*` headers from your host's proxy |
 | `LOFT_DATA_DIR` | `./data` (`/data` in Docker) | SQLite database location; back this up |
-| `ANTHROPIC_API_KEY` | *(none)* | Turns on the away assistant |
-| `LOFT_AI_MODEL` | `claude-opus-5-5` | Claude model the away assistant uses |
-| `LOFT_AI_DAILY_CAP` | `20` | Max away-assistant replies per person per day |
 | `PORT` | `4321` | |
 
 ## Security model
@@ -158,12 +139,10 @@ This is built for a small, trusted team. Joining needs the invite code, and repe
 
 ## Development
 
-Server (Node 22.13+; one dependency, the Anthropic SDK):
+Server (Node 22.13+; one dependency, unpdf, for reading PDFs):
 ```bash
 npm install
 npm start
-# try the away assistant without an API key (fake replies):
-LOFT_AI_STUB=1 npm start
 ```
 
 Desktop app:

@@ -1,9 +1,9 @@
-# Loft server. Needs Node >= 22.13 for node:sqlite; one npm dependency (the Anthropic SDK, for the away-assistant).
+# Loft server. Needs Node >= 22.13 for node:sqlite; one npm dependency (unpdf, for reading PDFs).
 FROM node:24-slim
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
-COPY server.js assistant.js pdf.js ./
+COPY server.js pdf.js ./
 COPY public ./public
 COPY mcp ./mcp
 ENV NODE_ENV=production \

@@ -6,7 +6,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createAssistant } from './assistant.js';
 import { createMcp } from './mcp/core.js';
 import { markdownToPdf } from './pdf.js';
 
@@ -103,23 +102,6 @@ CREATE TABLE IF NOT EXISTS idea_votes (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   PRIMARY KEY (idea_id, user_id)
 );
-CREATE TABLE IF NOT EXISTS assistant_settings (
-  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  mode TEXT NOT NULL DEFAULT 'off',
-  only_when_away INTEGER NOT NULL DEFAULT 1,
-  notes TEXT NOT NULL DEFAULT '',
-  updated_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS assistant_log (
-  id INTEGER PRIMARY KEY,
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  trigger_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
-  thread_id INTEGER,
-  reply_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
-  urgent INTEGER NOT NULL DEFAULT 0,
-  seen INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
-);
 CREATE TABLE IF NOT EXISTS cal_events (
   id INTEGER PRIMARY KEY,
   topic_id INTEGER REFERENCES topics(id) ON DELETE SET NULL,
@@ -137,12 +119,10 @@ CREATE TABLE IF NOT EXISTS cal_events (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_cal_events_time ON cal_events(start_at, end_at);
-CREATE INDEX IF NOT EXISTS idx_assistant_log_user ON assistant_log(user_id, created_at);
 `);
 // Columns added after v1.0: guarded so existing databases upgrade in place.
 const hasColumn = (table, col) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col);
 if (!hasColumn('messages', 'urgent')) db.exec('ALTER TABLE messages ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0');
-if (!hasColumn('messages', 'assistant')) db.exec('ALTER TABLE messages ADD COLUMN assistant INTEGER NOT NULL DEFAULT 0');
 db.exec(`CREATE TABLE IF NOT EXISTS files (
   id INTEGER PRIMARY KEY,
   key TEXT NOT NULL UNIQUE,
@@ -155,6 +135,16 @@ db.exec(`CREATE TABLE IF NOT EXISTS files (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_files_message ON files(message_id);`);
+db.exec(`CREATE TABLE IF NOT EXISTS ai_clients (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  version TEXT NOT NULL DEFAULT '',
+  via_bridge INTEGER NOT NULL DEFAULT 0,
+  first_seen INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL,
+  UNIQUE (user_id, name, via_bridge)
+);`);
 if (!hasColumn('files', 'text')) db.exec('ALTER TABLE files ADD COLUMN text TEXT'); // cached page texts (JSON array)
 
 const now = () => Date.now();
@@ -267,7 +257,7 @@ function hydrateMessages(rows) {
     return {
       id: r.id, topic_id: r.topic_id, topic_name: r.topic_name, parent_id: r.parent_id,
       user: { id: r.user_id, name: r.user_name, color: r.user_color },
-      body: r.body, via_ai: !!r.via_ai, pinned: !!r.pinned, urgent: !!r.urgent, assistant: !!r.assistant,
+      body: r.body, via_ai: !!r.via_ai, pinned: !!r.pinned, urgent: !!r.urgent,
       created_at: r.created_at, edited_at: r.edited_at,
       reply_count: rep ? rep.c : 0, last_reply_at: rep ? rep.last : null, reactions,
       attachments: files.filter((f) => f.message_id === r.id).map(fileOut),
@@ -347,7 +337,7 @@ const route = (method, pattern, handler, { auth = true, raw = false, maxBody = 2
   routes.push({ method, re, keys, handler, auth, raw, maxBody });
 };
 
-route('GET', '/api/config', () => ({ app: 'loft', workspace: WORKSPACE, invite_required: !!INVITE_CODE, idea_statuses: IDEA_STATUSES, download_url: DOWNLOAD_URL, assistant_available: assistant.available() }), { auth: false });
+route('GET', '/api/config', () => ({ app: 'loft', workspace: WORKSPACE, invite_required: !!INVITE_CODE, idea_statuses: IDEA_STATUSES, download_url: DOWNLOAD_URL }), { auth: false });
 
 // Signed-in members can see the invite code so they can bring teammates in.
 route('GET', '/api/invite', () => ({ code: INVITE_CODE || null, download_url: DOWNLOAD_URL }));
@@ -467,8 +457,6 @@ route('POST', '/api/topics/:topic/messages', ({ params, user, body, viaAi }) => 
   const message = getMessage(id);
   broadcast('message.created', { message });
   if (parentId) broadcast('message.updated', { message: getMessage(parentId) });
-  // Away-assistant runs after the response; it never delays or breaks posting.
-  if (!viaAi) setImmediate(() => assistant.onMessage(message).catch((e) => console.error('[assistant]', e.message)));
   return { message };
 });
 
@@ -902,11 +890,6 @@ route('GET', '/api/activity', ({ query }) => {
   return { since, topics: [...byTopic.values()], notes, ideas };
 });
 
-// Away-assistant settings (per user) and what it said while you were away.
-route('GET', '/api/me/assistant', ({ user }) => ({ settings: assistant.settings(user.id), available: assistant.available() }));
-route('PUT', '/api/me/assistant', ({ user, body }) => ({ settings: assistant.save(user.id, body), available: assistant.available() }));
-route('GET', '/api/me/assistant/log', ({ user, query }) => ({ entries: assistant.log(user.id, { unseen: query.get('unseen') === '1' }) }));
-route('POST', '/api/me/assistant/seen', ({ user }) => { assistant.markSeen(user.id); return { ok: true }; });
 
 // MCP download: the script with this server's URL and the caller's token baked in.
 route('GET', '/api/mcp/script', ({ req, user }) => {
@@ -917,8 +900,6 @@ route('GET', '/api/mcp/script', ({ req, user }) => {
   return { raw: out, type: 'application/javascript; charset=utf-8', filename: 'loft-mcp.js' };
 });
 
-// ---------------------------------------------------------------- away-assistant
-const assistant = createAssistant({ db, q, now, getMessage, hydrateMessages, MSG_SELECT, NOTE_SELECT, broadcast, onlineIds, fail });
 
 // ---------------------------------------------------------------- static files
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
@@ -1004,6 +985,48 @@ const server = http.createServer(async (req, res) => {
 // Claude (or any MCP client) connects here directly, so tools update whenever the server deploys.
 // Auth: "Authorization: Bearer <sign-in key>", or the key in the path (/mcp/<key>) for clients
 // that can't send headers. The user's timezone comes from the X-Loft-TZ header or ?tz=.
+// Which AI apps are connected, so Loft can show "AI connected". MCP over HTTP is stateless,
+// so "connected" means the app has used your key recently. initialize carries the app's name;
+// later requests are matched by the Mcp-Session-Id we hand back (or the app used most recently).
+const AI_LABELS = { 'claude-ai': 'Claude', 'claude-code': 'Claude Code', 'claude-desktop': 'Claude Desktop', cursor: 'Cursor', 'cursor-vscode': 'Cursor', vscode: 'VS Code', windsurf: 'Windsurf', zed: 'Zed' };
+const aiLabel = (name) => AI_LABELS[String(name).toLowerCase()] || String(name).replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+const aiOut = (c) => ({ id: c.id, name: c.name, label: aiLabel(c.name), via_bridge: !!c.via_bridge, first_seen: c.first_seen, last_seen: c.last_seen });
+const AI_CONNECTED_MS = 30 * 86_400_000;
+const aiTouched = new Map(); // client row id -> last write time (throttle writes)
+function noteAiClient(user, body, req) {
+  const msgs = Array.isArray(body) ? body : [body];
+  const viaBridge = req.headers['x-loft-bridge'] === '1' ? 1 : 0;
+  const t = now();
+  const init = msgs.find((m) => m && m.method === 'initialize');
+  let row;
+  if (init) {
+    const info = (init.params && init.params.clientInfo) || {};
+    const name = String(info.name || 'unknown').slice(0, 60);
+    const before = q('SELECT * FROM ai_clients WHERE user_id = ? AND name = ? AND via_bridge = ?').get(user.id, name, viaBridge);
+    q(`INSERT INTO ai_clients (user_id, name, version, via_bridge, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (user_id, name, via_bridge) DO UPDATE SET last_seen = excluded.last_seen, version = excluded.version`)
+      .run(user.id, name, String(info.version || '').slice(0, 30), viaBridge, t, t);
+    row = q('SELECT * FROM ai_clients WHERE user_id = ? AND name = ? AND via_bridge = ?').get(user.id, name, viaBridge);
+    aiTouched.set(row.id, t);
+    if (!before || t - before.last_seen > AI_CONNECTED_MS) broadcast('ai.connected', { user_id: user.id, client: aiOut(row) });
+    return `${row.id}.${crypto.randomBytes(12).toString('base64url')}`;
+  }
+  const sid = String(req.headers['mcp-session-id'] || '');
+  const rid = Number(sid.split('.')[0]);
+  row = (rid && q('SELECT * FROM ai_clients WHERE id = ? AND user_id = ?').get(rid, user.id))
+    || q('SELECT * FROM ai_clients WHERE user_id = ? ORDER BY last_seen DESC LIMIT 1').get(user.id);
+  if (row && t - (aiTouched.get(row.id) || 0) > 60_000) { aiTouched.set(row.id, t); q('UPDATE ai_clients SET last_seen = ? WHERE id = ?').run(t, row.id); }
+  return sid || null;
+}
+route('GET', '/api/me/ai', ({ user }) => {
+  const clients = q('SELECT * FROM ai_clients WHERE user_id = ? ORDER BY last_seen DESC').all(user.id).map(aiOut);
+  return { connected: clients.some((c) => now() - c.last_seen < AI_CONNECTED_MS), clients };
+});
+route('DELETE', '/api/me/ai/:id', ({ user, params }) => {
+  q('DELETE FROM ai_clients WHERE id = ? AND user_id = ?').run(Number(params.id), user.id);
+  return { ok: true };
+});
+
 async function handleMcp(req, res, url) {
   if (req.method === 'OPTIONS') { res.writeHead(204, { Allow: 'POST' }); return res.end(); }
   if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST', 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Use POST (MCP streamable HTTP, JSON responses)' })); }
@@ -1012,6 +1035,8 @@ async function handleMcp(req, res, url) {
   const user = userByToken(token);
   if (!user) return send(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Not signed in: use your Loft sign-in key (Loft → Connect AI)' } });
   const body = await readBody(req, 40_000_000); // tool calls may carry a base64 PDF
+  const sessionId = noteAiClient(user, body, req);
+  if (sessionId) res.setHeader('Mcp-Session-Id', sessionId);
   const proto = (TRUST_PROXY && req.headers['x-forwarded-proto']) || 'http';
   const mcp = createMcp({
     base: `${proto}://${req.headers.host}`,

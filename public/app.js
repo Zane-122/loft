@@ -109,57 +109,28 @@ async function startApp() {
   window.addEventListener('hashchange', onRoute);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') markRead(); });
   onRoute();
-  refreshAssistantButton();
-  showAssistantDigest().catch(() => {});
+  refreshAiStatus();
 }
 
-// ------------------------------------------------------------------ away assistant
-async function refreshAssistantButton() {
-  const r = await api('GET', '/api/me/assistant').catch(() => null); if (!r) return;
-  S.assistant = r;
-  const label = { off: 'off', urgent: 'urgent only', all: 'on' }[r.settings.mode];
-  $('#assistant-btn').innerHTML = `🤖 Away assistant <span class="pill ${r.settings.mode !== 'off' ? 'on' : ''}">${label}</span>`;
+// ------------------------------------------------------------------ AI connection status
+async function refreshAiStatus() {
+  const r = await api('GET', '/api/me/ai').catch(() => null); if (!r) return;
+  S.ai = r;
+  const btn = $('#connect-ai-btn');
+  btn.classList.toggle('connected', r.connected);
+  btn.innerHTML = r.connected ? '<span class="ai-dot"></span>AI connected' : '✦ Connect AI';
+  btn.title = r.connected ? `Connected: ${r.clients.filter((c) => Date.now() - c.last_seen < 30 * 864e5).map((c) => c.label).join(', ')}` : 'Connect Claude or another AI app';
+  if ($('#ai-status')) $('#ai-status').outerHTML = aiStatusHtml();
 }
-function assistantModal() {
-  const r = S.assistant || { settings: { mode: 'off', only_when_away: true, notes: '' }, available: false };
-  const s = r.settings;
-  const opt = (v, title, desc) => `<label class="choice"><input type="radio" name="mode" value="${v}" ${s.mode === v ? 'checked' : ''} ${!r.available && v !== 'off' ? 'disabled' : ''}><span><b>${title}</b><br><span class="muted small">${desc}</span></span></label>`;
-  openModal(`
-    <h3>🤖 Away assistant</h3>
-    <p class="muted">When a teammate @mentions you and you're away, Claude replies in the thread for you. Every reply is labelled <span class="ai-badge">🤖 away assistant</span> and says it isn't you. It answers from what ${esc(S.config.workspace)} knows about you (your messages, notes and ideas), shows a confidence score, always ends by asking people to wait for you to confirm, never commits you to anything, and replies at most once per thread.</p>
-    ${r.available ? '' : '<p class="warn small">This server isn\'t set up for it yet: whoever hosts it needs to add an <code>ANTHROPIC_API_KEY</code> environment variable.</p>'}
-    <form id="assistant-form" class="grid-gap">
-      ${opt('off', 'Off', 'Mentions wait for you.')}
-      ${opt('urgent', 'Urgent mentions only', 'Replies when the sender marks it 🚨 urgent, or Claude judges it urgent (something broken, blocked, or due today).')}
-      ${opt('all', 'All mentions', 'Replies to any mention where it has something useful to say.')}
-      <label class="check"><input type="checkbox" name="away" ${s.only_when_away ? 'checked' : ''}> Only when I'm offline (no Loft window open)</label>
-      <label>Things your assistant should know <span class="muted small">(optional)</span><textarea name="notes" maxlength="1000" placeholder="e.g. On vacation until Monday. Sam covers billing questions. For outages, page Priya.">${esc(s.notes)}</textarea></label>
-      <div class="actions"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="submit">Save</button></div>
-    </form>`);
-  $('#assistant-form').onsubmit = async (e) => {
-    e.preventDefault(); const f = e.target;
-    try {
-      S.assistant = await api('PUT', '/api/me/assistant', { mode: f.mode.value, only_when_away: f.away.checked, notes: f.notes.value });
-      closeModal(); refreshAssistantButton(); toast('Away assistant saved');
-    } catch (err) { fail(err); }
-  };
-}
-async function showAssistantDigest() {
-  const { entries } = await api('GET', '/api/me/assistant/log?unseen=1');
-  if (!entries.length) return;
-  openModal(`
-    <h3>🤖 While you were away</h3>
-    <p class="muted">Your assistant answered ${entries.length} mention${entries.length === 1 ? '' : 's'}. Check what it said and follow up where needed. You can delete any of its replies.</p>
-    ${entries.map((e) => `<div class="digest-item">
-      <div class="small"><b>${esc(e.from || 'Someone')}</b> in #${esc(e.topic_name || '?')} · ${ago(e.created_at)} ${e.urgent ? '<span class="urgent-badge">🚨 URGENT</span>' : ''}</div>
-      <div class="quote">${esc(e.trigger_excerpt)}</div>
-      <div class="small muted">Assistant replied: ${esc((e.reply || '(deleted)').replace(/^🤖[^\n]*\n+/, '').slice(0, 240))}</div>
-      ${e.trigger_id ? `<button class="btn sm" data-action="assistant-open" data-id="${e.thread_id}" data-topic="${topicIdByName(e.topic_name)}">Open thread</button>` : ''}
-    </div>`).join('')}
-    <div class="actions"><button class="btn primary" data-action="assistant-seen">Got it</button></div>`, { cls: 'wide' });
-}
-const topicIdByName = (name) => (S.topics.find((t) => t.name === name) || {}).id || '';
-
+const aiStatusHtml = () => {
+  const r = S.ai || { connected: false, clients: [] };
+  if (!r.clients.length) return '<div id="ai-status"></div>';
+  return `<div id="ai-status" class="ai-status ${r.connected ? 'on' : ''}">
+    <div class="ai-status-head">${r.connected ? '<span class="ai-dot"></span><b>Your AI is connected</b>' : '<b>No AI used in the last 30 days</b>'}</div>
+    ${r.clients.map((c) => `<div class="ai-client"><span><b>${esc(c.label)}</b>${c.via_bridge ? ' <span class="muted small">(via loft-mcp.js)</span>' : ''}</span><span class="muted small" title="${fullTime(c.last_seen)}">last used ${ago(c.last_seen)}</span><button class="link-btn small" data-action="forget-ai" data-id="${c.id}" title="Remove from this list. To disconnect it, remove Loft in that app's settings.">Remove</button></div>`).join('')}
+    <p class="muted small">Apps that used your sign-in key. To disconnect one, remove Loft in that app's settings.</p>
+  </div>`;
+};
 // ------------------------------------------------------------------ live events
 function connectEvents() {
   let opened = false;
@@ -181,6 +152,7 @@ function upsert(list, item, key = 'id') {
 function handleEvent(ev) {
   switch (ev.type) {
     case 'presence': S.online = new Set(ev.online); renderTeam(); break;
+    case 'ai.connected': if (ev.user_id === S.me.id) { refreshAiStatus(); toast(`✦ ${ev.client.label} is connected to Loft`); } break;
     case 'user.joined': if (!S.users.some((u) => u.id === ev.user.id)) S.users.push(ev.user); renderTeam(); break;
     case 'topic.changed': refreshTopics(); break;
     case 'message.created': {
@@ -348,7 +320,7 @@ function messageHtml(m, { compact = false, ctx = 'main', showTopic = false } = {
   return `<div class="msg ${compact ? 'compact' : ''} ${m.pinned ? 'pinned' : ''} ${m.urgent ? 'urgent' : ''}" id="${ctx}-msg-${m.id}" data-id="${m.id}">
     ${avatar(m.user)}
     <div class="msg-main">
-      ${compact ? '' : `<div class="msg-head"><span class="name">${esc(m.user.name)}</span>${m.assistant ? '<span class="ai-badge" title="Written by this person\'s away assistant (Claude), not by them">🤖 away assistant</span>' : m.via_ai ? '<span class="ai-badge" title="Posted by an AI assistant on this person\'s behalf">✦ via AI</span>' : ''}<span class="time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at)}</span>${m.edited_at ? '<span class="edited">(edited)</span>' : ''}${m.pinned ? '<span class="pin-badge">📌</span>' : ''}${tchip}</div>`}
+      ${compact ? '' : `<div class="msg-head"><span class="name">${esc(m.user.name)}</span>${m.via_ai ? '<span class="ai-badge" title="Posted by an AI assistant on this person\'s behalf">✦ via AI</span>' : ''}<span class="time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at)}</span>${m.edited_at ? '<span class="edited">(edited)</span>' : ''}${m.pinned ? '<span class="pin-badge">📌</span>' : ''}${tchip}</div>`}
       ${m.urgent ? '<div class="urgent-line"><span class="urgent-badge" title="Marked urgent by the sender">🚨 URGENT</span></div>' : ''}${body}${reactions}${thread}
     </div>${actions}</div>`;
 }
@@ -364,7 +336,7 @@ function messageListHtml(list, opts = {}) {
 }
 const composerHtml = (kind, placeholder) => `
   <form class="composer" data-composer="${kind}">
-    <div class="composer-box"><textarea rows="1" placeholder="${esc(placeholder)}"></textarea><button class="attach-btn" type="button" data-action="attach-pdf" title="Attach a PDF">📎</button><input type="file" accept="application/pdf,.pdf" multiple hidden data-attach><button class="urgent-toggle" type="button" data-action="toggle-urgent" title="Mark urgent: teammates' away assistants will answer it, and it stands out">🚨</button><button class="send-btn" type="submit" disabled title="Send">➤</button></div>
+    <div class="composer-box"><textarea rows="1" placeholder="${esc(placeholder)}"></textarea><button class="attach-btn" type="button" data-action="attach-pdf" title="Attach a PDF">📎</button><input type="file" accept="application/pdf,.pdf" multiple hidden data-attach><button class="urgent-toggle" type="button" data-action="toggle-urgent" title="Mark urgent: it gets a red marker so it stands out">🚨</button><button class="send-btn" type="submit" disabled title="Send">➤</button></div>
     <div class="pending-atts"></div>
     <div class="hint">Drop a PDF here or use 📎 · Enter to send · Shift+Enter for a new line · **bold**, \`code\`, - lists, @name, #topic</div>
   </form>`;
@@ -884,8 +856,11 @@ function connectAiModal() {
   const ccCmd = `claude mcp add --transport http loft ${origin}/mcp --header "Authorization: Bearer ${S.token}" --header "X-Loft-TZ: ${tz}"`;
   const bridgeCfg = JSON.stringify({ mcpServers: { loft: { command: 'node', args: ['/ABSOLUTE/PATH/TO/loft-mcp.js'] } } }, null, 2);
   const code = (txt, shown = txt) => `<div class="code-block"><pre${shown.includes('\n') ? '' : ' class="wrap"'}>${esc(shown)}</pre><button class="copy" data-action="copy" data-text="${esc(txt)}">Copy</button></div>`;
+  refreshAiStatus();
+  const connected = S.ai && S.ai.connected;
   openModal(`
-    <h3>✦ Connect your AI to ${esc(S.config.workspace)}</h3>
+    <h3>${connected ? '✦ AI connected' : `✦ Connect your AI to ${esc(S.config.workspace)}`}</h3>
+    ${aiStatusHtml()}
     <div class="ai-hero">Claude (or any AI app that supports MCP) can work inside ${esc(S.config.workspace)} as <b>${esc(S.me.name)}</b>. Anything it writes is labelled <span class="ai-badge">✦ via AI</span>. The tools live on this server, so <b>you set this up once</b>: new features show up automatically when the server updates. Ask it to:
       <ul><li>Summarize a topic or catch you up on what you missed</li><li>Turn a messy discussion into a clean note</li><li>Pull ideas out of chat onto the Ideas board and organize them</li><li>Search across everything and answer questions</li><li>Manage the team calendar: schedule, move and clean up events</li></ul></div>
     <div class="step"><div class="num">A</div><div><h4>Claude app (desktop, web or mobile)</h4>
@@ -939,6 +914,7 @@ document.addEventListener('click', async (e) => {
       case 'new-topic': return topicModal();
       case 'edit-topic': return topicModal(currentTopic());
       case 'connect-ai': return connectAiModal();
+      case 'forget-ai': await api('DELETE', `/api/me/ai/${el.dataset.id}`); return refreshAiStatus();
       case 'cal-nav': {
         const d = Number(el.dataset.d); const n = new Date();
         S.cal.month = d === 0 ? new Date(n.getFullYear(), n.getMonth(), 1) : new Date(S.cal.month.getFullYear(), S.cal.month.getMonth() + d, 1);
@@ -954,12 +930,9 @@ document.addEventListener('click', async (e) => {
         await navigator.clipboard.writeText(p).catch(() => {});
         return toast('Prompt copied. Paste it into Claude (needs Connect AI set up).');
       }
-      case 'assistant': return assistantModal();
       case 'attach-pdf': $('input[data-attach]', el.closest('form')).click(); return;
       case 'unattach': { const form = el.closest('form'); const list = pendingFiles.get(form) || []; const [f] = list.splice(Number(el.dataset.i), 1); renderPending(form); if (f && f.id) api('DELETE', `/api/files/${f.id}`).catch(() => {}); return; }
       case 'toggle-urgent': el.classList.toggle('on'); el.setAttribute('aria-pressed', el.classList.contains('on')); $('textarea', el.closest('form')).focus(); return;
-      case 'assistant-seen': await api('POST', '/api/me/assistant/seen'); closeModal(); return;
-      case 'assistant-open': closeModal(); api('POST', '/api/me/assistant/seen').catch(() => {}); return goMessage({ topic_id: Number(el.dataset.topic), id: Number(el.dataset.id), parent_id: null });
       case 'invite': return inviteModal();
       case 'download-mcp': return downloadMcp();
       case 'reveal-key': $('#secret').textContent = S.token; return;

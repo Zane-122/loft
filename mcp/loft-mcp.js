@@ -41,6 +41,7 @@ async function inlineLocalFile(msg) {
   delete args.file_path;
 }
 
+let sessionId = null;
 async function forward(msg) {
   try { await inlineLocalFile(msg); } catch (e) { return errorFor(msg, `Could not read the file: ${e.message}`); }
   if (!TOKEN) return errorFor(msg, 'No Loft sign-in key configured. Download this file from Loft → Connect AI, or set LOFT_TOKEN.');
@@ -48,12 +49,13 @@ async function forward(msg) {
   try {
     res = await fetch(`${BASE}/mcp`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${TOKEN}`, 'X-Loft-TZ': TZ },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${TOKEN}`, 'X-Loft-TZ': TZ, 'X-Loft-Bridge': '1', ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}) },
       body: JSON.stringify(msg),
     });
   } catch (e) {
     return errorFor(msg, `Could not reach Loft at ${BASE}. Is the server running? (${e.message})`);
   }
+  if (res.headers.get('mcp-session-id')) sessionId = res.headers.get('mcp-session-id');
   if (res.status === 202) return null;
   const data = await res.json().catch(() => null);
   if (res.status === 404) return errorFor(msg, `This Loft server is too old for this bridge (no /mcp endpoint). Update the server.`);

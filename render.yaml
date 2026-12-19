@@ -17,5 +17,3 @@ services:
         value: Loft
       - key: LOFT_DOWNLOAD_URL
         sync: false
-      - key: ANTHROPIC_API_KEY   # optional: turns on the away assistant
-        sync: false
