@@ -60,6 +60,19 @@ Once it's running, open it in a browser, join, and click **＋ Invite teammates*
 > **Mac:** right-click Loft.app, choose **Open**, then **Open** again. If macOS says the app is "damaged", run `xattr -cr /Applications/Loft.app`.
 > **Windows:** click **More info**, then **Run anyway**.
 
+### Shipping updates
+
+There are two kinds of update, and neither needs anyone to uninstall:
+
+- **Features and fixes to chat, notes and ideas** (`server.js`, `public/`): push to `main`. Railway or Render redeploys, and everyone gets the change the next time the app reloads. The desktop app shows the interface from your server, so it is always current.
+- **Desktop app changes** (`desktop/`): bump the version with a tag, for example `git tag v1.1.0` then `git push origin v1.1.0`. Installed apps check GitHub every few hours (and from **Check for Updates…** in the menu):
+  - **Windows / Linux AppImage:** downloads in the background, then installs on restart.
+  - **Mac:** shows a prompt with a download link. Open the new .dmg and drag Loft into Applications, then choose *Replace*. Apple only lets *signed* apps replace themselves; with an Apple Developer certificate this becomes fully automatic too.
+
+Your workspace and sign-in survive updates and reinstalls.
+
+> Auto-update reads this repo's Releases, so the repo must be **public** for installed apps to see new versions.
+
 ## 3. Invite the team
 
 Send the invite link. Teammates either open it in a browser, or install the desktop app and paste the link when it asks for a workspace. To switch servers later, use **File → Switch Workspace…**.

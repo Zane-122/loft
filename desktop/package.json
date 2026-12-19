@@ -22,18 +22,70 @@
     "appId": "app.loft.desktop",
     "productName": "Loft",
     "artifactName": "Loft-${version}-${os}-${arch}.${ext}",
-    "files": ["main.js", "preload.js", "setup.html", "setup.js", "setup.css", "build/icon.png", "package.json"],
-    "directories": { "buildResources": "build", "output": "dist" },
+    "files": [
+      "main.js",
+      "updater.js",
+      "preload.js",
+      "setup.html",
+      "setup.js",
+      "setup.css",
+      "build/icon.png",
+      "package.json"
+    ],
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
     "mac": {
       "category": "public.app-category.productivity",
-      "target": [{ "target": "dmg", "arch": ["universal"] }]
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "universal"
+          ]
+        }
+      ]
     },
-    "win": { "target": [{ "target": "nsis", "arch": ["x64", "arm64"] }] },
-    "nsis": { "oneClick": true, "perMachine": false },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false
+    },
     "linux": {
-      "target": ["AppImage", "deb"],
+      "target": [
+        "AppImage",
+        "deb"
+      ],
       "category": "Network;Chat",
       "maintainer": "Loft contributors"
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Zane-122",
+        "repo": "loft",
+        "releaseType": "release"
+      }
+    ]
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

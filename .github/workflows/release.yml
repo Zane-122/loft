@@ -40,11 +40,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: loft-${{ matrix.os }}
+          # Installers, plus the files the app reads to update itself (latest*.yml, .zip, .blockmap).
           path: |
             desktop/dist/*.dmg
+            desktop/dist/*.zip
             desktop/dist/*.exe
             desktop/dist/*.AppImage
             desktop/dist/*.deb
+            desktop/dist/*.blockmap
+            desktop/dist/latest*.yml
           if-no-files-found: error
 
   release:

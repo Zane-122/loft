@@ -2,6 +2,7 @@
 const { app, BrowserWindow, Menu, shell, ipcMain, session, dialog } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
+const { setupUpdates, checkNow } = require('./updater');
 
 const CONFIG = () => path.join(app.getPath('userData'), 'config.json');
 const readConfig = () => { try { return JSON.parse(fs.readFileSync(CONFIG(), 'utf8')); } catch { return {}; } };
@@ -86,7 +87,11 @@ async function switchWorkspace() {
 
 function buildMenu() {
   const template = [
-    ...(isMac ? [{ role: 'appMenu' }] : []),
+    ...(isMac ? [{ label: app.name, submenu: [
+      { role: 'about' }, { label: 'Check for Updates…', click: checkNow }, { type: 'separator' },
+      { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },
+      { type: 'separator' }, { role: 'quit' },
+    ] }] : []),
     {
       label: 'File',
       submenu: [
@@ -103,7 +108,7 @@ function buildMenu() {
         { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }],
     },
     { role: 'windowMenu' },
-    { role: 'help', submenu: [{ label: 'Loft on GitHub', click: () => shell.openExternal(require('./package.json').homepage || 'https://github.com') }] },
+    { role: 'help', submenu: [...(isMac ? [] : [{ label: 'Check for Updates…', click: checkNow }]), { label: `Loft ${app.getVersion()} on GitHub`, click: () => shell.openExternal(require('./package.json').homepage || 'https://github.com') }] },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -116,6 +121,7 @@ app.whenReady().then(() => {
   if (process.platform === 'win32') app.setAppUserModelId('app.loft.desktop');
   buildMenu();
   createWindow();
+  setupUpdates(() => win);
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); else win.show(); });
 });
 app.on('window-all-closed', () => { if (!isMac) app.quit(); });
