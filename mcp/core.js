@@ -50,7 +50,7 @@ export function createMcp({ api, tz, base }) {
     return out;
   }
   const fmtNoteLine = (n) => `- [note ${n.id}] "${n.title}"${n.topic_name ? ` in #${n.topic_name}` : ''} · updated ${fmtTime(n.updated_at)}${n.updated_by ? ` by ${n.updated_by}` : ''}${n.via_ai ? ' (AI-edited)' : ''}${n.excerpt ? `\n    ${n.excerpt.slice(0, 140)}` : ''}`;
-  const fmtIdea = (i) => `- [idea ${i.id}] (${i.status}) ${i.title}${i.topic_name ? ` · #${i.topic_name}` : ''} · ▲${i.voters.length}${i.voters.length ? ` (${i.voters.join(', ')})` : ''} · by ${i.created_by || 'unknown'}${i.source_message_id ? ` · from msg ${i.source_message_id}` : ''}${i.body ? `\n    ${i.body.replace(/\n+/g, ' ').slice(0, 300)}` : ''}`;
+  const fmtIdea = (i) => `- [idea ${i.id}] (${i.status}) ${i.title}${i.topic_name ? ` · #${i.topic_name}` : ''} · ▲${i.voters.length}${i.voters.length ? ` (${i.voters.join(', ')})` : ''}${i.assignees && i.assignees.length ? ` · assigned to ${i.assignees.map((a) => a.name).join(', ')}` : ''} · by ${i.created_by || 'unknown'}${i.source_message_id ? ` · from msg ${i.source_message_id}` : ''}${i.body ? `\n    ${i.body.replace(/\n+/g, ' ').slice(0, 300)}` : ''}`;
 
   // ------------------------------------------------------------------ tools
   // Calendar times are shown in the user's timezone (sent by the client), with the offset,
@@ -330,10 +330,10 @@ export function createMcp({ api, tz, base }) {
     {
       name: 'list_ideas',
       description: `List ideas from the Ideas board with status (${STATUSES.join(' → ')}), votes, author and source message.`,
-      inputSchema: { type: 'object', properties: { topic: { ...topicArg, description: 'Only ideas in this topic (optional)' }, status: { type: 'string', enum: STATUSES } } },
+      inputSchema: { type: 'object', properties: { topic: { ...topicArg, description: 'Only ideas in this topic (optional)' }, status: { type: 'string', enum: STATUSES }, assignee: { type: 'string', description: 'Only ideas assigned to this teammate (optional)' } } },
       annotations: RO,
-      async run({ topic, status }) {
-        const { ideas } = await api('GET', `/api/ideas${qs({ topic: topic && String(topic).replace(/^#/, ''), status })}`);
+      async run({ topic, status, assignee }) {
+        const { ideas } = await api('GET', `/api/ideas${qs({ topic: topic && String(topic).replace(/^#/, ''), status, assignee })}`);
         if (!ideas.length) return 'No ideas match.';
         const by = STATUSES.map((s) => [s, ideas.filter((i) => i.status === s)]).filter(([, l]) => l.length);
         return by.map(([s, l]) => `${s.toUpperCase()} (${l.length})\n${l.map(fmtIdea).join('\n')}`).join('\n\n');
@@ -347,24 +347,25 @@ export function createMcp({ api, tz, base }) {
         properties: {
           title: { type: 'string', description: 'Short, specific title' }, details: { type: 'string', description: 'Why it matters, context, open questions' },
           topic: topicArg, status: { type: 'string', enum: STATUSES }, source_message_id: { type: 'number' },
+          assignees: { type: 'array', items: { type: 'string' }, description: 'Teammate names who own this idea (optional)' },
         },
       },
       annotations: WRITE,
-      async run({ title, details, topic, status, source_message_id }) {
-        const { idea } = await api('POST', '/api/ideas', { title, body: details, topic: topic && String(topic).replace(/^#/, ''), status, source_message_id });
-        return `Added [idea ${idea.id}] "${idea.title}" (${idea.status})${idea.topic_name ? ` in #${idea.topic_name}` : ''}.`;
+      async run({ title, details, topic, status, source_message_id, assignees }) {
+        const { idea } = await api('POST', '/api/ideas', { title, body: details, topic: topic && String(topic).replace(/^#/, ''), status, source_message_id, assignees });
+        return `Added [idea ${idea.id}] "${idea.title}" (${idea.status})${idea.topic_name ? ` in #${idea.topic_name}` : ''}${idea.assignees.length ? `, assigned to ${idea.assignees.map((a) => a.name).join(', ')}` : ''}.`;
       },
     },
     {
       name: 'update_idea',
-      description: 'Update an idea: move it between statuses, rewrite title/details (e.g. when merging duplicates), or move it to another topic.',
+      description: 'Update an idea: move it between statuses, assign it to teammates, rewrite title/details (e.g. when merging duplicates), or move it to another topic.',
       inputSchema: {
         type: 'object', required: ['idea_id'],
-        properties: { idea_id: { type: 'number' }, title: { type: 'string' }, details: { type: 'string' }, status: { type: 'string', enum: STATUSES }, topic: topicArg },
+        properties: { idea_id: { type: 'number' }, title: { type: 'string' }, details: { type: 'string' }, status: { type: 'string', enum: STATUSES }, topic: topicArg, assignees: { type: 'array', items: { type: 'string' }, description: 'Replace the owners with these teammate names ([] to clear)' } },
       },
       annotations: WRITE,
-      async run({ idea_id, title, details, status, topic }) {
-        const { idea } = await api('PATCH', `/api/ideas/${idea_id}`, { title, body: details, status, ...(topic ? { topic: String(topic).replace(/^#/, '') } : {}) });
+      async run({ idea_id, title, details, status, topic, assignees }) {
+        const { idea } = await api('PATCH', `/api/ideas/${idea_id}`, { title, body: details, status, assignees, ...(topic ? { topic: String(topic).replace(/^#/, '') } : {}) });
         return `Updated [idea ${idea.id}] "${idea.title}" → ${idea.status}.`;
       },
     },

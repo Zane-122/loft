@@ -497,7 +497,7 @@ document.addEventListener('pointerdown', (e) => {
 });
 
 document.addEventListener('pointermove', (e) => {
-  const c = S.cal; const d = c && c.drag; if (!d) return;
+  const c = S.cal; const d = c && c.drag; if (!d || d.finished) return;
   if (!d.moved && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 4) return;
   d.moved = true;
   document.body.classList.add('cal-dragging');
@@ -527,7 +527,10 @@ document.addEventListener('pointermove', (e) => {
 });
 
 document.addEventListener('pointerup', (e) => {
-  const c = S.cal; const d = c && c.drag; if (!d) return;
+  const c = S.cal; const d = c && c.drag; if (!d || d.finished) return;
+  // The highlighted selection stays while its popover is open, but this gesture is over. Without this,
+  // clicking Save in the popover counted as a new drag, rebuilt the popover and lost the click.
+  d.finished = true;
   document.body.classList.remove('cal-dragging');
   if (d.kind === 'select') {
     const [a, b] = d.a <= d.b ? [d.a, d.b] : [d.b, d.a];

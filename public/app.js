@@ -803,14 +803,20 @@ async function newNote(prefill = {}) {
 // ------------------------------------------------------------------ ideas board
 async function loadIdeas() {
   const t = currentTopic();
-  $('#main-body').innerHTML = `<div class="board" id="board"></div>`;
+  $('#main-body').innerHTML = `<div class="board-bar" id="board-bar"></div><div class="board" id="board"></div>`;
   S.ideas = (await api('GET', `/api/ideas${t ? `?topic=${t.id}` : ''}`)).ideas;
   renderBoard();
 }
 function renderBoard() {
   const box = $('#board'); if (!box) return;
+  const f = S.ideaFilter || 'all';
+  const mine = S.ideas.filter((i) => i.assignees.some((a) => a.id === S.me.id)).length;
+  const unassigned = S.ideas.filter((i) => !i.assignees.length).length;
+  const bar = $('#board-bar');
+  if (bar) bar.innerHTML = `<div class="seg">${[['all', 'Everyone'], ['mine', `Mine${mine ? ` · ${mine}` : ''}`], ['none', `Unassigned${unassigned ? ` · ${unassigned}` : ''}`]].map(([k, l]) => `<button class="${f === k ? 'on' : ''}" data-action="idea-filter" data-f="${k}">${l}</button>`).join('')}</div>`;
+  const shown = (i) => f === 'all' || (f === 'mine' ? i.assignees.some((a) => a.id === S.me.id) : !i.assignees.length);
   box.innerHTML = Object.entries(STATUS).map(([st, label]) => {
-    const items = S.ideas.filter((i) => i.status === st).sort((a, b) => (b.voter_ids.length - a.voter_ids.length) || (b.updated_at - a.updated_at));
+    const items = S.ideas.filter((i) => i.status === st && shown(i)).sort((a, b) => (b.voter_ids.length - a.voter_ids.length) || (b.updated_at - a.updated_at));
     return `<div class="col" data-status="${st}">
       <div class="col-head"><span class="st-${st}">${label}</span><span class="n">${items.length}</span><span class="spacer"></span><button class="icon-btn" title="Add idea" data-action="idea-new" data-status="${st}">＋</button></div>
       ${items.map((i) => `<div class="card" draggable="true" data-id="${i.id}" data-action="idea-open">
@@ -821,7 +827,7 @@ function renderBoard() {
           ${!S.route.topicId && i.topic_name ? `<span class="chip">#${esc(i.topic_name)}</span>` : ''}
           ${i.source_message_id ? '<span class="chip" title="Captured from a chat message">💬</span>' : ''}
           ${i.via_ai ? '<span class="ai-badge">✦ AI</span>' : ''}
-          <span class="spacer"></span><span>${esc(i.created_by || '')}</span>
+          <span class="spacer"></span>${i.assignees.length ? `<span class="assignees" title="Assigned to ${esc(i.assignees.map((a) => a.name).join(', '))}">${i.assignees.slice(0, 4).map((a) => avatar(a, 'sm')).join('')}${i.assignees.length > 4 ? `<span class="more">+${i.assignees.length - 4}</span>` : ''}</span>` : `<span class="unassigned" title="Nobody is assigned">Unassigned</span>`}
         </div></div>`).join('')}
     </div>`;
   }).join('');
@@ -836,12 +842,13 @@ function ideaModal(idea = null, defaults = {}) {
       <label style="flex:1">Status<select name="status">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${k === i.status ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <label style="flex:1">Topic<select name="topic"><option value="">No topic</option>${S.topics.map((t) => `<option value="${t.id}" ${t.id === i.topic_id ? 'selected' : ''}>#${esc(t.name)}</option>`).join('')}</select></label>
     </div>
+    <div><div class="small" style="margin-bottom:6px;color:var(--muted);font-weight:500">Assigned to</div><div class="cal-people">${S.users.map((u) => `<label class="person"><input type="checkbox" name="who" value="${u.id}" ${(idea ? idea.assignees : []).some((a) => a.id === u.id) ? 'checked' : ''}>${avatar(u, 'xs')}${esc(u.name)}${u.id === S.me.id ? ' (me)' : ''}</label>`).join('')}</div></div>
     ${idea ? `<div class="muted small">Added by ${esc(idea.created_by || 'someone')} ${ago(idea.created_at)}${idea.voters.length ? ` · upvoted by ${esc(idea.voters.join(', '))}` : ''}${idea.source_message_id ? ` · <a href="#" data-action="open-source" data-id="${idea.source_message_id}">view source message</a>` : ''}</div>` : ''}
     <div class="actions">${idea ? '<button type="button" class="btn danger left" data-del>Delete</button>' : ''}<button type="button" class="btn" data-close>Cancel</button><button class="btn primary">${idea ? 'Save' : 'Add idea'}</button></div>`, { form: true });
   m.title.value = i.title; m.body.value = i.body;
   m.onsubmit = async (e) => {
     e.preventDefault();
-    const payload = { title: m.title.value, body: m.body.value, status: m.status.value, topic: m.topic.value || null };
+    const payload = { title: m.title.value, body: m.body.value, status: m.status.value, topic: m.topic.value || null, assignees: $$('input[name=who]:checked', m).map((x) => Number(x.value)) };
     try {
       if (idea) await api('PATCH', `/api/ideas/${idea.id}`, payload);
       else { const { idea: made } = await api('POST', '/api/ideas', { ...payload, source_message_id: defaults.source_message_id }); toast(`Idea added to the board`); if (S.route.tab === 'ideas') upsert(S.ideas, made), renderBoard(); }
@@ -1092,6 +1099,7 @@ document.addEventListener('click', async (e) => {
       case 'conflict-mine': S.note.version = S.noteConflict.version; S.noteConflict = null; renderConflict(); return saveNote();
       case 'idea-new': return ideaModal(null, { status: el.dataset.status });
       case 'idea-vote': e.stopPropagation(); return api('POST', `/api/ideas/${id}/vote`);
+      case 'idea-filter': S.ideaFilter = el.dataset.f; return renderBoard();
       case 'idea-open': return ideaModal(S.ideas.find((i) => i.id === id));
     }
   } catch (err) { fail(err); }

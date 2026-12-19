@@ -122,6 +122,7 @@ CREATE INDEX IF NOT EXISTS idx_cal_events_time ON cal_events(start_at, end_at);
 `);
 // Columns added after v1.0: guarded so existing databases upgrade in place.
 const hasColumn = (table, col) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col);
+if (!hasColumn('ideas', 'assignees')) db.exec("ALTER TABLE ideas ADD COLUMN assignees TEXT NOT NULL DEFAULT '[]'");
 if (!hasColumn('messages', 'agent')) db.exec('ALTER TABLE messages ADD COLUMN agent TEXT');
 if (!hasColumn('messages', 'urgent')) db.exec('ALTER TABLE messages ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0');
 db.exec(`CREATE TABLE IF NOT EXISTS files (
@@ -304,6 +305,9 @@ const ideaOut = (i) => ({
   via_ai: !!i.via_ai, created_by: i.created_by_name, created_at: i.created_at, updated_at: i.updated_at,
   voter_ids: i.voter_ids ? String(i.voter_ids).split(',').map(Number) : [],
   voters: i.voter_names ? String(i.voter_names).split(', ') : [],
+  assignees: (() => { const ids = JSON.parse(i.assignees || '[]'); if (!ids.length) return [];
+    const people = q(`SELECT id, name, color FROM users WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids);
+    return ids.map((id) => people.find((p) => p.id === id)).filter(Boolean); })(),
 });
 const getIdea = (id) => {
   const i = q(`${IDEA_SELECT} WHERE i.id = ?`).get(Number(id));
@@ -591,10 +595,12 @@ route('GET', '/api/ideas', ({ query }) => {
   const t = resolveTopic(query.get('topic'), { optional: true });
   const status = query.get('status');
   const where = []; const args = [];
+  const who = query.get('assignee');
   if (t) { where.push('i.topic_id = ?'); args.push(t.id); }
   if (status) { if (!IDEA_STATUSES.includes(status)) fail(400, `status must be one of ${IDEA_STATUSES.join(', ')}`); where.push('i.status = ?'); args.push(status); }
-  const rows = q(`${IDEA_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY i.updated_at DESC`).all(...args);
-  return { ideas: rows.map(ideaOut) };
+  let ideas = q(`${IDEA_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY i.updated_at DESC`).all(...args).map(ideaOut);
+  if (who) { const [uid] = resolveAttendees([who]); ideas = ideas.filter((i) => i.assignees.some((a) => a.id === uid)); }
+  return { ideas };
 });
 route('GET', '/api/ideas/:id', ({ params }) => ({ idea: getIdea(params.id) }));
 route('POST', '/api/ideas', ({ user, body, viaAi }) => {
@@ -610,8 +616,9 @@ route('POST', '/api/ideas', ({ user, body, viaAi }) => {
     if (!t) t = { id: src.topic_id };
   }
   const ts = now();
-  const id = q('INSERT INTO ideas (topic_id, title, body, status, source_message_id, via_ai, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(t ? t.id : null, title, text, status, src ? src.id : null, viaAi ? 1 : 0, user.id, ts, ts).lastInsertRowid;
+  const assignees = resolveAttendees(body.assignees) || [];
+  const id = q('INSERT INTO ideas (topic_id, title, body, status, source_message_id, via_ai, created_by, created_at, updated_at, assignees) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(t ? t.id : null, title, text, status, src ? src.id : null, viaAi ? 1 : 0, user.id, ts, ts, JSON.stringify(assignees)).lastInsertRowid;
   const idea = getIdea(id);
   broadcast('idea.changed', { idea });
   return { idea };
@@ -626,7 +633,8 @@ route('PATCH', '/api/ideas/:id', ({ params, body }) => {
   if (body.topic !== undefined || body.topic_id !== undefined) {
     const t = resolveTopic(body.topic ?? body.topic_id, { optional: true }); topicId = t ? t.id : null;
   }
-  q('UPDATE ideas SET title = ?, body = ?, status = ?, topic_id = ?, updated_at = ? WHERE id = ?').run(title, text, status, topicId, now(), cur.id);
+  const assignees = resolveAttendees(body.assignees) || cur.assignees.map((a) => a.id);
+  q('UPDATE ideas SET title = ?, body = ?, status = ?, topic_id = ?, assignees = ?, updated_at = ? WHERE id = ?').run(title, text, status, topicId, JSON.stringify(assignees), now(), cur.id);
   const idea = getIdea(cur.id);
   broadcast('idea.changed', { idea });
   return { idea };
