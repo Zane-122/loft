@@ -846,23 +846,29 @@ async function goMessage(m) {
 
 function connectAiModal() {
   const origin = location.origin;
-  const desktopCfg = JSON.stringify({ mcpServers: { loft: { command: 'node', args: ['/ABSOLUTE/PATH/TO/loft-mcp.js'] } } }, null, 2);
-  const envCfg = JSON.stringify({ mcpServers: { loft: { command: 'node', args: ['/ABSOLUTE/PATH/TO/loft-mcp.js'], env: { LOFT_URL: origin, LOFT_TOKEN: '<your sign-in key>' } } } }, null, 2);
-  const code = (txt) => `<div class="code-block"><pre>${esc(txt)}</pre><button class="copy" data-action="copy" data-text="${esc(txt)}">Copy</button></div>`;
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const connectorUrl = `${origin}/mcp/${S.token}?tz=${encodeURIComponent(tz)}`;
+  const masked = `${origin}/mcp/••••••••••••?tz=${encodeURIComponent(tz)}`;
+  const isLocal = /^(localhost|127\.|\[::1\])/.test(location.hostname);
+  const ccCmd = `claude mcp add --transport http loft ${origin}/mcp --header "Authorization: Bearer ${S.token}" --header "X-Loft-TZ: ${tz}"`;
+  const bridgeCfg = JSON.stringify({ mcpServers: { loft: { command: 'node', args: ['/ABSOLUTE/PATH/TO/loft-mcp.js'] } } }, null, 2);
+  const code = (txt, shown = txt) => `<div class="code-block"><pre${shown.includes('\n') ? '' : ' class="wrap"'}>${esc(shown)}</pre><button class="copy" data-action="copy" data-text="${esc(txt)}">Copy</button></div>`;
   openModal(`
     <h3>✦ Connect your AI to ${esc(S.config.workspace)}</h3>
-    <div class="ai-hero">The Loft MCP server lets Claude (or any AI app that supports MCP) work inside your workspace as <b>${esc(S.me.name)}</b>. Anything it posts is labelled <span class="ai-badge">✦ via AI</span>. Ask it to:
+    <div class="ai-hero">Claude (or any AI app that supports MCP) can work inside ${esc(S.config.workspace)} as <b>${esc(S.me.name)}</b>. Anything it writes is labelled <span class="ai-badge">✦ via AI</span>. The tools live on this server, so <b>you set this up once</b>: new features show up automatically when the server updates. Ask it to:
       <ul><li>Summarize a topic or catch you up on what you missed</li><li>Turn a messy discussion into a clean note</li><li>Pull ideas out of chat onto the Ideas board and organize them</li><li>Search across everything and answer questions</li><li>Manage the team calendar: schedule, move and clean up events</li></ul></div>
-    <div class="step"><div class="num">1</div><div><h4>Download the MCP server</h4><p>One small file. It needs <a href="https://nodejs.org" target="_blank" rel="noopener">Node.js 18+</a>. Your sign-in key is built in, so keep the file private.</p>
-      <button class="btn primary" data-action="download-mcp">⬇ Download loft-mcp.js</button></div></div>
-    <div class="step"><div class="num">2</div><div><h4>Add it to your AI app</h4>
-      <p><b>Claude Desktop</b>: Settings → Developer → Edit Config, then add this (use the full path to where you saved the file) and restart Claude:</p>${code(desktopCfg)}
-      <p style="margin-top:10px"><b>Claude Code</b>: run in a terminal:</p>${code('claude mcp add loft -- node /ABSOLUTE/PATH/TO/loft-mcp.js')}
-      <p style="margin-top:10px"><b>Any other MCP client</b>: command <code>node</code>, argument the file path. Prefer not to bake in the key? Use the <a href="/mcp/loft-mcp.js">plain copy</a> with env vars:</p>${code(envCfg)}
-    </div></div>
-    <div class="step"><div class="num">3</div><div><h4>Try asking</h4>
-      <p>“Summarize #product from the last 3 days and save it as a note.”<br>“What did I miss in Loft today?”<br>“Find every idea we've discussed about pricing and put them on the ideas board.”<br>“Organize the ideas board: merge duplicates and suggest what to do next.”<br>“Put the launch review we agreed on in #product on the calendar, and check for clashes next week.”</p></div></div>
-    <div class="step"><div class="num">🔑</div><div><h4>Your sign-in key</h4><p>Use it to sign in on another device, or as <code>LOFT_TOKEN</code>.</p>
+    <div class="step"><div class="num">A</div><div><h4>Claude app (desktop, web or mobile)</h4>
+      ${isLocal ? '<p class="warn small">This server is running on your own computer, so the Claude app can’t reach it. Use B or C, or put the server online first.</p>' : ''}
+      <p>In Claude, open <b>Settings → Connectors → Add custom connector</b>, name it <b>Loft</b>, and paste this URL:</p>
+      ${code(connectorUrl, masked)}
+      <p class="muted small">The URL contains your sign-in key, so don’t share it.</p></div></div>
+    <div class="step"><div class="num">B</div><div><h4>Claude Code</h4><p>Run this once in a terminal:</p>${code(ccCmd, ccCmd.replace(S.token, '••••••••••••'))}</div></div>
+    <div class="step"><div class="num">C</div><div><h4>Other AI apps (local MCP only)</h4>
+      <p>Download a small bridge file (needs <a href="https://nodejs.org" target="_blank" rel="noopener">Node.js 18+</a>). It just forwards to this server, so you never need to download it again. Then point your app at it:</p>
+      <button class="btn" data-action="download-mcp">⬇ Download loft-mcp.js</button>${code(bridgeCfg)}</div></div>
+    <div class="step"><div class="num">✦</div><div><h4>Try asking</h4>
+      <p>“Summarize #product from the last 3 days and save it as a note.”<br>“What did I miss in Loft today?”<br>“Find every idea we've discussed about pricing and put them on the ideas board.”<br>“Put the launch review we agreed on in #product on the calendar, and check for clashes next week.”</p></div></div>
+    <div class="step"><div class="num">🔑</div><div><h4>Your sign-in key</h4><p>Use it to sign in on another device. Times are shown to the AI in <b>${esc(tz)}</b>.</p>
       <div class="row"><span class="secret" id="secret">••••••••••••••••••••••••</span><button class="btn sm" data-action="reveal-key">Show</button><button class="btn sm" data-action="copy" data-text="${esc(S.token)}">Copy</button></div></div></div>
     <div class="actions"><button class="btn" data-close>Done</button></div>`, { cls: 'wide' });
 }

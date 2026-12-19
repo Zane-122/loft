@@ -7,6 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createAssistant } from './assistant.js';
+import { createMcp } from './mcp/core.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4321);
@@ -812,6 +813,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Content-Disposition': 'attachment; filename="loft-mcp.js"' });
       return fs.createReadStream(path.join(ROOT, 'mcp', 'loft-mcp.js')).pipe(res);
     }
+    if (url.pathname === '/mcp' || /^\/mcp\/[0-9a-f]{16,}$/.test(url.pathname)) return await handleMcp(req, res, url);
     if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url.pathname);
 
     const r = routes.find((r) => r.method === req.method && r.re.test(url.pathname));
@@ -837,6 +839,38 @@ const server = http.createServer(async (req, res) => {
     send(res, 500, { error: 'Server error' });
   }
 });
+
+// ---------------------------------------------------------------- MCP over HTTP
+// Claude (or any MCP client) connects here directly, so tools update whenever the server deploys.
+// Auth: "Authorization: Bearer <sign-in key>", or the key in the path (/mcp/<key>) for clients
+// that can't send headers. The user's timezone comes from the X-Loft-TZ header or ?tz=.
+async function handleMcp(req, res, url) {
+  if (req.method === 'OPTIONS') { res.writeHead(204, { Allow: 'POST' }); return res.end(); }
+  if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST', 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Use POST (MCP streamable HTTP, JSON responses)' })); }
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : url.pathname.slice(5) || null;
+  const user = userByToken(token);
+  if (!user) return send(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Not signed in: use your Loft sign-in key (Loft → Connect AI)' } });
+  const body = await readBody(req);
+  const proto = (TRUST_PROXY && req.headers['x-forwarded-proto']) || 'http';
+  const mcp = createMcp({
+    base: `${proto}://${req.headers.host}`,
+    tz: String(req.headers['x-loft-tz'] || url.searchParams.get('tz') || ''),
+    api: async (method, p, payload) => {
+      const r = await fetch(`http://127.0.0.1:${server.address().port}${p}`, {
+        method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}`, 'X-Loft-Client': 'mcp' },
+        body: payload ? JSON.stringify(payload) : undefined,
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || `Loft returned HTTP ${r.status}`);
+      return data;
+    },
+  });
+  const msgs = Array.isArray(body) ? body : [body];
+  const out = (await Promise.all(msgs.map((m) => mcp.handle(m)))).filter(Boolean);
+  if (!out.length) { res.writeHead(202); return res.end(); }
+  send(res, 200, Array.isArray(body) ? out : out[0]);
+}
 
 server.listen(PORT, HOST, () => {
   console.log(`\n  Loft is running → http://localhost:${PORT}`);

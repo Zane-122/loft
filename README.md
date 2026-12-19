@@ -7,7 +7,7 @@ Chat, shared notes and an ideas board for a small team. It comes as a **desktop 
 ```
  Desktop app (Mac/Win/Linux) ─┐
  Browser ─────────────────────┼──►  Loft server  (one per team, hosted online)
- Claude via loft-mcp.js ──────┘     messages · notes · ideas · live updates
+ Claude (MCP at /mcp) ────────┘     messages · notes · ideas · calendar · live updates
 ```
 
 Your team shares **one Loft server** on the internet. Everyone installs the desktop app from this repo's [Releases page](https://github.com/Zane-122/loft/releases/latest), pastes the team's invite link, and they're in, from anywhere.
@@ -97,22 +97,21 @@ Send the invite link. Teammates either open it in a browser, or install the desk
 
 ## Connect Claude (MCP)
 
-In the app, click **✦ Connect AI** and then **Download loft-mcp.js**. That copy has your server address and sign-in key built in, so keep it private. Then:
+The MCP tools live **on the Loft server** at `/mcp`. Each person connects once, and new tools reach everyone automatically when you update the server. Nobody re-downloads anything.
 
-**Claude Desktop**: Settings → Developer → Edit Config:
-```json
-{ "mcpServers": { "loft": { "command": "node", "args": ["/full/path/to/loft-mcp.js"] } } }
-```
+In the app, click **✦ Connect AI**. It shows ready-to-copy setup for each option, with your server address, sign-in key and timezone already filled in:
 
-**Claude Code**:
-```bash
-claude mcp add loft -- node /full/path/to/loft-mcp.js
-```
+- **Claude app (desktop, web, mobile):** Settings → Connectors → Add custom connector, then paste the URL shown, `https://your-loft/mcp/<your-key>?tz=<your-timezone>`. The server must be online over HTTPS. The URL contains your key, so keep it private.
+- **Claude Code:**
+  ```bash
+  claude mcp add --transport http loft https://your-loft/mcp --header "Authorization: Bearer <your-key>" --header "X-Loft-TZ: America/New_York"
+  ```
+- **Other AI apps that only run local MCP servers:** download `loft-mcp.js`, a small bridge that just forwards to `/mcp`, so it never needs updating. Point the app at `node /full/path/to/loft-mcp.js`.
 
 **Tools:** `list_topics`, `read_topic`, `read_thread`, `get_activity`, `search`, `post_message`, `create_topic`, `list_notes`, `read_note`, `create_note`, `update_note`, `list_ideas`, `create_idea`, `update_idea`, `list_events`, `create_event`, `update_event`, `delete_event`, `pin_message`
 **Prompts:** `summarize_topic`, `catch_me_up`, `organize_ideas`, `meeting_notes`, `schedule_from_chat`
 
-Calendar times are read in the timezone of the computer running the MCP server, so "tomorrow at 3pm" means your 3pm. Anything the AI adds or changes is marked ✦ AI.
+Calendar times use your timezone (from the connector URL or header, or your computer's timezone for the bridge), so "tomorrow at 3pm" means your 3pm. If none is given, UTC is used.
 
 Anything the AI writes is labelled **✦ via AI**.
 
@@ -150,7 +149,7 @@ Privacy: when it runs, the context above is sent to Anthropic's API.
 
 ## Security model
 
-This is built for a small, trusted team. Joining needs the invite code, and repeated wrong codes are rate-limited. Each person gets a random sign-in key that is stored on their device. There are no passwords, so anyone who has someone's key, or their `loft-mcp.js`, can act as them. Every member can see everything and can see the invite code. To lock someone out, change `LOFT_INVITE_CODE` and remove their row from the `users` table. Always serve the server over HTTPS.
+This is built for a small, trusted team. Joining needs the invite code, and repeated wrong codes are rate-limited. Each person gets a random sign-in key that is stored on their device. There are no passwords, so anyone who has someone's key, or their `loft-mcp.js`, can act as them. Every member can see everything and can see the invite code. Connector URLs (`/mcp/<key>`) contain the key too, so treat them like a password. To lock someone out, change `LOFT_INVITE_CODE` and remove their row from the `users` table. Always serve the server over HTTPS.
 
 ## Development
 
@@ -178,7 +177,8 @@ npm run dist
 ```
 server.js             API, SQLite storage, live events, MCP download
 public/               web app (also what the desktop app shows)
-mcp/loft-mcp.js       MCP server for Claude / other AIs (stdio, zero deps)
+mcp/core.js           MCP tools and prompts, served by server.js at /mcp
+mcp/loft-mcp.js       stdio bridge to /mcp for local-only AI apps (zero deps)
 desktop/              Electron app: main.js, preload.js, setup screen, icon
 Dockerfile, render.yaml, .github/workflows/release.yml
 ```

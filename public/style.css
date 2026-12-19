@@ -254,6 +254,8 @@ label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; color: var(-
 .code-block pre { background: #16161c; color: #e7e7ef; padding: 12px 14px; border-radius: 9px; font-size: 12.5px; overflow-x: auto; margin: 0; white-space: pre; }
 .code-block .copy { position: absolute; top: 6px; right: 6px; background: #2c2c36; color: #ddd; border: 0; border-radius: 6px; font-size: 11.5px; padding: 3px 8px; }
 .step { display: grid; grid-template-columns: 26px 1fr; gap: 10px; }
+.step > div { min-width: 0; }
+.code-block pre.wrap { white-space: pre-wrap; word-break: break-all; padding-right: 60px; }
 .step .num { width: 24px; height: 24px; border-radius: 50%; background: var(--ai-soft); color: var(--ai); font-weight: 700; display: grid; place-items: center; font-size: 12.5px; }
 .step h4 { margin: 2px 0 6px; font-size: 14px; }
 .step p { margin: 0 0 8px; color: var(--muted); font-size: 13.5px; }
