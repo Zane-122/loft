@@ -69,9 +69,12 @@ function setupUpdates(windowGetter) {
     }).then(({ response }) => { if (response === 0) shell.openExternal(RELEASES); });
   });
 
-  const check = () => autoUpdater.checkForUpdates().catch(() => {});
-  setTimeout(check, 10_000);
+  // Check right after launch, whenever you come back to the app (at most every 5 minutes), and every few hours.
+  let lastCheck = 0;
+  const check = () => { lastCheck = Date.now(); autoUpdater.checkForUpdates().catch(() => {}); };
+  setTimeout(check, 3_000);
   setInterval(check, CHECK_EVERY).unref?.();
+  app.on('browser-window-focus', () => { if (Date.now() - lastCheck > 5 * 60_000) check(); });
 }
 
 function checkNow() {
