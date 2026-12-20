@@ -159,17 +159,29 @@ async function agentUnavailable(m, id) {
   if (agentHandled.has(m.id)) return; agentHandled.add(m.id);
   try { await api('POST', `/api/topics/${m.topic_id}/messages`, { body: agentUnavailableText(id), parent_id: m.parent_id || m.id }, { 'X-Loft-Client': 'mcp', 'X-Loft-Agent': agentLabel(id) }); } catch (e) { toast(`✦ ${agentUnavailableText(id)}`); }
 }
-async function askAgent(m, id) {
+// Threads where an agent said it will keep listening, so the next message needs no @tag. "topic:root:agent" -> last activity
+const agentListen = new Map(); const LISTEN_MS = 30 * 60_000;
+const listenKey = (m, id) => `${m.topic_id}:${m.parent_id || m.id}:${id}`;
+const listeningAgent = (m) => { if (!m.parent_id) return null; const now = Date.now(); for (const id of AGENT_IDS) { const k = listenKey(m, id), t = agentListen.get(k); if (t && now - t < LISTEN_MS) return id; if (t) agentListen.delete(k); } return null; };
+function renderListening() {
+  const el = $('#thread-listen'); if (!el) return;
+  const t = S.thread && S.thread.root, id = t && listeningAgent({ topic_id: t.topic_id, id: t.id, parent_id: t.id });
+  el.hidden = !id; if (id) el.innerHTML = `<span class="dots ai"><i></i><i></i><i></i></span> ✦ ${esc(S.me.name)}'s ${esc(agentLabel(id))} is listening here. No need to @tag it.`;
+}
+async function askAgent(m, id, followup = false) {
   if (agentHandled.has(m.id)) return; agentHandled.add(m.id);
   const root = m.parent_id || m.id; const busyKey = `${m.topic_id}:${root}`;
   agentBusy.set(busyKey, id); renderTyping();
   if (!m.parent_id && S.route.topicId === m.topic_id) await openThread(m.id).catch(() => {}); else renderThreadMessages(true);
   const text = m.body.replace(agentRe(id), '$1').trim() || m.body;
   let res;
-  try { res = await DESKTOP.agentAsk({ agent: id, token: S.token, text, topic: m.topic_name, messageId: m.id, parentId: m.parent_id || 0, author: S.me.name }); }
+  try { res = await DESKTOP.agentAsk({ agent: id, token: S.token, text, topic: m.topic_name, messageId: m.id, parentId: m.parent_id || 0, author: S.me.name, followup }); }
   catch (e) { res = { ok: false, error: e.message }; }
   agentBusy.delete(busyKey); renderTyping(); renderThreadMessages();
   if (!res.ok) return toast(`✦ ${res.error}`);
+  if (res.listen) agentListen.set(listenKey(m, id), Date.now()); else agentListen.delete(listenKey(m, id));
+  renderListening();
+  if (res.silent || !res.text) return;
   try {
     const { message } = await api('POST', `/api/topics/${m.topic_id}/messages`, { body: res.text, parent_id: root }, { 'X-Loft-Client': 'mcp', 'X-Loft-Agent': agentLabel(id) });
     if (S.thread && S.thread.root.id === root && !S.thread.replies.some((x) => x.id === message.id)) { S.thread.replies.push(message); renderThreadMessages(true); }
@@ -226,7 +238,7 @@ function handleEvent(ev) {
       if (m.user.id === S.me.id && !m.via_ai) {
         const hit = (id) => new RegExp(`(^|[^\\w])@${id}\\b`, 'i').test(m.body);
         const id = activeAgents().find(hit);
-        if (id) askAgent(m, id); else { const off = AGENT_IDS.find(hit); if (off) agentUnavailable(m, off); }
+        if (id) askAgent(m, id); else { const off = AGENT_IDS.find(hit); if (off) agentUnavailable(m, off); else { const L = listeningAgent(m); if (L && activeAgents().includes(L)) askAgent(m, L, true); } }
       }
       clearTyping(m.user.id, m.topic_id, m.parent_id);
       if (m.user.id === S.me.id && allLocal().some((x) => x.pending && !x.failed && x.body === m.body && (x.parent_id || null) === (m.parent_id || null))) break; // our own; the POST reply swaps it in
@@ -703,10 +715,11 @@ async function openThread(id, flashId) {
   const r = await api('GET', `/api/messages/${id}/thread`);
   S.thread = r;
   panel.innerHTML = `<div class="thread-head"><div><h3>Thread</h3><div class="muted">#${esc(r.root.topic_name)}</div></div><button class="icon-btn" data-action="close-thread" title="Close">✕</button></div>
+    <div class="listen-note" id="thread-listen" hidden></div>
     <div class="messages" id="thread-messages"></div>${composerHtml('thread', 'Reply…')}`;
   panel.hidden = false;
   restoreDraft($('form.composer', panel));
-  renderThreadMessages(true);
+  renderThreadMessages(true); renderListening();
   if (flashId) { const el = $(`#thread-msg-${flashId}`); if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); } }
   $('textarea', panel).focus();
 }

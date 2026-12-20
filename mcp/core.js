@@ -1,7 +1,7 @@
 // Loft MCP tools, served by the Loft server itself (POST /mcp) so every client gets new tools
 // on deploy. The stdio file people download (mcp/loft-mcp.js) only forwards to this.
 export const VERSION = '2.0.0';
-export const INSTRUCTIONS = 'Loft is the team\'s chat + shared notes + ideas board + calendar. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked; messages can carry PDF attachments (read them with read_pdf, send with attach_pdf); the calendar holds team events (call list_events first to get today\'s date and the user\'s timezone). Read before you write. Cite messages as [msg id]. The idea map is a read-only graph of how the team\'s ideas connect; only the AI changes it, through update_idea_map, and only when the user asks to update/refresh it (see the update_idea_map prompt). Only post messages or PDFs, edit notes, change ideas or calendar events when the user asks; prefer update_note mode "append" over "replace".';
+export const INSTRUCTIONS = 'Loft is the team\'s chat + shared notes + ideas board + calendar. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked; messages can carry PDF attachments (read them with read_pdf, send with attach_pdf); the calendar holds team events (call list_events first to get today\'s date and the user\'s timezone). Read before you write. Cite messages as [msg id]. The idea map is a read-only graph of how the team\'s ideas connect; only the AI changes it, through update_idea_map, and only when the user asks to update/refresh it (see the update_idea_map prompt). You can react to messages with react_to_message, and delete the user\'s own messages (and your own replies) with delete_message, only when asked. Only post messages or PDFs, edit notes, change ideas or calendar events when the user asks; prefer update_note mode "append" over "replace".';
 
 const STATUSES = ['new', 'exploring', 'doing', 'done', 'parked'];
 const DOWS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -428,6 +428,26 @@ export function createMcp({ api, tz, base }) {
       async run({ message_id, pinned = true }) {
         await api('PATCH', `/api/messages/${message_id}`, { pinned });
         return `${pinned ? 'Pinned' : 'Unpinned'} msg ${message_id}.`;
+      },
+    },
+    {
+      name: 'react_to_message',
+      description: 'React to a message with an emoji instead of writing a reply (a quick 👍 ✅ 👀 ❤️ 😂 🎉 is often enough). It never removes an existing reaction unless remove is true. Use it when a reaction says all that is needed.',
+      inputSchema: { type: 'object', required: ['message_id', 'emoji'], properties: { message_id: { type: 'number' }, emoji: { type: 'string', description: 'One emoji, e.g. 👍' }, remove: { type: 'boolean', description: 'Take this reaction back. Default false' } } },
+      annotations: WRITE,
+      async run({ message_id, emoji, remove = false }) {
+        await api('POST', `/api/messages/${message_id}/reactions`, { emoji, remove: !!remove });
+        return `${remove ? 'Removed' : 'Reacted with'} ${emoji} on msg ${message_id}.`;
+      },
+    },
+    {
+      name: 'delete_message',
+      description: 'Delete a message (and its thread replies and attachments). You can only delete messages that belong to the person you act for, which includes your own earlier replies. This cannot be undone, so only do it when they clearly ask, or to retract something you posted by mistake.',
+      inputSchema: { type: 'object', required: ['message_id'], properties: { message_id: { type: 'number' } } },
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+      async run({ message_id }) {
+        await api('DELETE', `/api/messages/${message_id}`);
+        return `Deleted msg ${message_id}.`;
       },
     },
     {

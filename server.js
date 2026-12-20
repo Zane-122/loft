@@ -124,6 +124,7 @@ CREATE INDEX IF NOT EXISTS idx_cal_events_time ON cal_events(start_at, end_at);
 const hasColumn = (table, col) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col);
 if (!hasColumn('ideas', 'assignees')) db.exec("ALTER TABLE ideas ADD COLUMN assignees TEXT NOT NULL DEFAULT '[]'");
 if (!hasColumn('messages', 'agent')) db.exec('ALTER TABLE messages ADD COLUMN agent TEXT');
+if (!hasColumn('reactions', 'agent')) db.exec('ALTER TABLE reactions ADD COLUMN agent TEXT');
 if (!hasColumn('messages', 'urgent')) db.exec('ALTER TABLE messages ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0');
 db.exec(`CREATE TABLE IF NOT EXISTS files (
   id INTEGER PRIMARY KEY,
@@ -242,7 +243,7 @@ function hydrateMessages(rows) {
   if (!rows.length) return [];
   const ids = rows.map((r) => r.id);
   const ph = ids.map(() => '?').join(',');
-  const reacts = q(`SELECT r.message_id, r.emoji, r.user_id, u.name FROM reactions r JOIN users u ON u.id = r.user_id
+  const reacts = q(`SELECT r.message_id, r.emoji, r.user_id, r.agent, u.name FROM reactions r JOIN users u ON u.id = r.user_id
     WHERE r.message_id IN (${ph}) ORDER BY r.created_at`).all(...ids);
   const replies = q(`SELECT parent_id, COUNT(*) AS c, MAX(created_at) AS last FROM messages
     WHERE parent_id IN (${ph}) GROUP BY parent_id`).all(...ids);
@@ -260,7 +261,7 @@ function hydrateMessages(rows) {
     for (const x of reacts.filter((x) => x.message_id === r.id)) {
       let g = reactions.find((g) => g.emoji === x.emoji);
       if (!g) reactions.push(g = { emoji: x.emoji, users: [], user_ids: [] });
-      g.users.push(x.name); g.user_ids.push(x.user_id);
+      g.users.push(x.agent ? `${x.name}'s ${x.agent}` : x.name); g.user_ids.push(x.user_id);
     }
     const rep = rmap.get(r.id);
     return {
@@ -503,11 +504,16 @@ route('DELETE', '/api/messages/:id', ({ params, user }) => {
   if (m.parent_id) broadcast('message.updated', { message: getMessage(m.parent_id) });
   return { ok: true };
 });
-route('POST', '/api/messages/:id/reactions', ({ params, user, body }) => {
+route('POST', '/api/messages/:id/reactions', ({ req, params, user, body, viaAi }) => {
   const m = getMessage(params.id);
   const emoji = str(body.emoji, 16, 'emoji', { required: true });
   const had = q('SELECT 1 FROM reactions WHERE message_id = ? AND user_id = ? AND emoji = ?').get(m.id, user.id, emoji);
-  if (had) q('DELETE FROM reactions WHERE message_id = ? AND user_id = ? AND emoji = ?').run(m.id, user.id, emoji);
+  if (viaAi) { // an AI adds (or removes) on purpose; it never flips a reaction by accident
+    const agentHdr = String(req.headers['x-loft-agent'] || '').trim();
+    const agent = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,23}$/.test(agentHdr) ? agentHdr : null;
+    if (body.remove === true) q('DELETE FROM reactions WHERE message_id = ? AND user_id = ? AND emoji = ?').run(m.id, user.id, emoji);
+    else if (!had) q('INSERT INTO reactions (message_id, user_id, emoji, agent, created_at) VALUES (?, ?, ?, ?, ?)').run(m.id, user.id, emoji, agent, now());
+  } else if (had) q('DELETE FROM reactions WHERE message_id = ? AND user_id = ? AND emoji = ?').run(m.id, user.id, emoji);
   else q('INSERT INTO reactions (message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)').run(m.id, user.id, emoji, now());
   const message = getMessage(m.id);
   broadcast('message.updated', { message });
