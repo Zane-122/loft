@@ -788,3 +788,15 @@ form.composer.drop .composer-box { outline: 2px dashed var(--accent); outline-of
   .map-foot { bottom: 12px; }
   .map-panel { bottom: 10px; }
 }
+
+/* ---------------------------------------------------------------- thread link: one compact inline row */
+.thread-link { display: inline-flex; flex-wrap: nowrap; align-items: center; white-space: nowrap; max-width: 100%; gap: 6px; margin-top: 3px; padding: 2px 8px 2px 2px; line-height: 1.2; }
+.thread-link .avatar.xs { width: 18px; height: 18px; border-radius: 5px; font-size: 10px; margin-right: -5px; flex: none; }
+.thread-link .avatar.xs:last-of-type { margin-right: 0; }
+.thread-link b { margin-left: 4px; font-size: 13px; flex: none; }
+.thread-link .muted { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.thread-link .go { opacity: .6; flex: none; }
+@media (max-width: 720px) {
+  .thread-link { margin-top: 2px; padding: 3px 8px 3px 2px; }
+  .thread-link .go { opacity: .7; }
+}

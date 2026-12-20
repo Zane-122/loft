@@ -11,8 +11,15 @@
     s = s.replace(/(^|[^\w*])\*([^*\n]+)\*(?!\w)/g, '$1<em>$2</em>');
     s = s.replace(/(^|[^\w])_([^_\n]+)_(?!\w)/g, '$1<em>$2</em>');
     s = s.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
-    s = s.replace(/(^|[^\w&])@([\p{L}\p{N}._-]+)/gu, '$1<span class="mention" data-mention="$2">@$2</span>');
-    s = s.replace(/(^|[\s(])#([a-z0-9_-]{2,40})\b/g, '$1<a class="topic-ref" href="#/t/$2">#$2</a>');
+    // Only real people (or agents) and real topics get highlighted; anything else stays plain text.
+    s = s.replace(/(^|[^\w&])@([\p{L}\p{N}._-]+)/gu, (all, pre, raw) => {
+      const name = raw.replace(/[._-]+$/, ''), tail = raw.slice(name.length);
+      return name && window.loftIsMention && window.loftIsMention(name) ? `${pre}<span class="mention" data-mention="${name}">@${name}</span>${tail}` : all;
+    });
+    s = s.replace(/(^|[\s(])#([a-z0-9_-]{2,40})\b/g, (all, pre, slug) => {
+      const href = window.loftTopicHref && window.loftTopicHref(slug);
+      return href ? `${pre}<a class="topic-ref" href="${href}">#${slug}</a>` : all;
+    });
     return s;
   }
 

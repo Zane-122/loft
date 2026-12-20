@@ -147,6 +147,18 @@ const claudeTypingHtml = () => {
   const id = agentBusy.get(`${S.thread.root.topic_id}:${S.thread.root.id}`); if (!id) return '';
   return `<div class="msg claude-typing"><div class="avatar" style="background:var(--ai)">✦</div><div class="msg-main"><div class="msg-head"><span class="name">${esc(S.me.name)}'s ${esc(agentLabel(id))}</span><span class="ai-badge">✦ AI</span></div><div class="typing-bubble"><i></i><i></i><i></i></div></div></div>`;
 };
+// Someone pinged an agent that can't answer: leave a short, fixed explanation in the thread.
+function agentUnavailableText(id) {
+  const who = `${S.me.name}'s ${agentLabel(id)}`, a = S.agents && S.agents[id];
+  const why = !DESKTOP ? `It only runs inside the Loft desktop app, and you're using the web or phone version.`
+    : !a || !a.found ? `It isn't installed on ${S.me.name}'s computer.`
+    : `It's turned off in the Loft desktop app.`;
+  return `✦ ${who} isn't available right now. ${why} Your message was saved. Open the desktop app with it switched on and ask again, or ask a teammate.`;
+}
+async function agentUnavailable(m, id) {
+  if (agentHandled.has(m.id)) return; agentHandled.add(m.id);
+  try { await api('POST', `/api/topics/${m.topic_id}/messages`, { body: agentUnavailableText(id), parent_id: m.parent_id || m.id }, { 'X-Loft-Client': 'mcp', 'X-Loft-Agent': agentLabel(id) }); } catch (e) { toast(`✦ ${agentUnavailableText(id)}`); }
+}
 async function askAgent(m, id) {
   if (agentHandled.has(m.id)) return; agentHandled.add(m.id);
   const root = m.parent_id || m.id; const busyKey = `${m.topic_id}:${root}`;
@@ -211,7 +223,11 @@ function handleEvent(ev) {
     case 'message.created': {
       const m = ev.message;
       maybeNotify(m);
-      if (m.user.id === S.me.id && !m.via_ai) { const id = activeAgents().find((a) => new RegExp(`(^|[^\\w])@${a}\\b`, 'i').test(m.body)); if (id) askAgent(m, id); }
+      if (m.user.id === S.me.id && !m.via_ai) {
+        const hit = (id) => new RegExp(`(^|[^\\w])@${id}\\b`, 'i').test(m.body);
+        const id = activeAgents().find(hit);
+        if (id) askAgent(m, id); else { const off = AGENT_IDS.find(hit); if (off) agentUnavailable(m, off); }
+      }
       clearTyping(m.user.id, m.topic_id, m.parent_id);
       if (m.user.id === S.me.id && allLocal().some((x) => x.pending && !x.failed && x.body === m.body && (x.parent_id || null) === (m.parent_id || null))) break; // our own; the POST reply swaps it in
       if (!m.parent_id && S.route.tab === 'chat' && S.route.topicId === m.topic_id) {
@@ -271,6 +287,8 @@ function parseRoute() {
   if (['notes', 'ideas', 'pins', 'calendar', 'map'].includes(parts[0])) return { topic: null, tab: parts[0], noteId: parts[1] ? Number(parts[1]) : null };
   return null;
 }
+window.loftIsMention = (n) => { n = String(n).toLowerCase(); return AGENT_IDS.includes(n) || (S.users || []).some((u) => u.name.toLowerCase() === n); };
+window.loftTopicHref = (slug) => { const t = (S.topics || []).find((x) => x.name.toLowerCase() === String(slug).toLowerCase()); return t ? topicHref(t) : ''; };
 const topicHref = (t, tab = '') => `#/t/${encodeURIComponent(t.name)}${tab && tab !== 'chat' ? '/' + tab : ''}`;
 const noteHref = (n) => { const t = n.topic_id && topicById(n.topic_id); return S.route.topicId && t ? `${topicHref(t, 'notes')}/${n.id}` : `#/notes/${n.id}`; };
 
@@ -397,7 +415,7 @@ function messageHtml(m, { compact = false, ctx = 'main', showTopic = false, unre
   const reactions = m.reactions.length ? `<div class="reactions">${m.reactions.map((r) => `<button class="reaction ${r.user_ids.includes(S.me.id) ? 'mine' : ''}" data-action="toggle-reaction" data-id="${m.id}" data-emoji="${esc(r.emoji)}" title="${esc(r.users.join(', '))} reacted">${r.emoji}<span>${r.users.length}</span></button>`).join('')}<button class="reaction add" data-action="react" data-id="${m.id}" title="Add reaction">☺︎+</button></div>` : '';
   const last = m.reply_users && m.reply_users.length ? m.reply_users : [];
   const thread = ctx !== 'thread' && !m.parent_id && m.reply_count
-    ? `<button class="thread-link" data-action="open-thread" data-id="${m.id}">${last.slice(0, 3).map((u) => avatar(u, 'xs')).join('')}<b>${m.reply_count} ${m.reply_count === 1 ? 'reply' : 'replies'}</b><span class="muted">Last reply ${ago(m.last_reply_at)}</span><span class="go">View thread ›</span></button>` : '';
+    ? `<button class="thread-link" data-action="open-thread" data-id="${m.id}">${last.slice(0, 3).map((u) => avatar(u, 'xs')).join('')}<b>${m.reply_count} ${m.reply_count === 1 ? 'reply' : 'replies'}</b><span class="muted">${ago(m.last_reply_at)}</span><span class="go">›</span></button>` : '';
   const actions = ctx === 'list' || m.pending ? '' : `<div class="msg-actions">
       ${QUICK.map((e) => `<button class="qr" title="React ${e}" data-action="toggle-reaction" data-id="${m.id}" data-emoji="${e}">${e}</button>`).join('')}
       <button title="More reactions" data-action="react" data-id="${m.id}">☺︎</button>
