@@ -10,5 +10,6 @@ contextBridge.exposeInMainWorld('loftDesktop', {
   agentStatus: () => ipcRenderer.invoke('agent-status'),
   agentEnable: (id, on) => ipcRenderer.invoke('agent-enable', id, on),
   agentAsk: (req) => ipcRenderer.invoke('agent-ask', req),
+  agentDecide: (req) => ipcRenderer.invoke('agent-decide', req),
   setServer: (url) => ipcRenderer.invoke('set-server', url),
 });

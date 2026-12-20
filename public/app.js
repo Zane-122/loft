@@ -163,6 +163,20 @@ async function agentUnavailable(m, id) {
 const agentListen = new Map(); const LISTEN_MS = 30 * 60_000;
 const listenKey = (m, id) => `${m.topic_id}:${m.parent_id || m.id}:${id}`;
 const listeningAgent = (m) => { if (!m.parent_id) return null; const now = Date.now(); for (const id of AGENT_IDS) { const k = listenKey(m, id), t = agentListen.get(k); if (t && now - t < LISTEN_MS) return id; if (t) agentListen.delete(k); } return null; };
+// A listening agent first decides, quietly, whether this message is for it. The typing bubble only appears once it says yes.
+const agentTriaged = new Set();
+async function followUp(m, id) {
+  if (agentTriaged.has(m.id)) return; agentTriaged.add(m.id);
+  let respond = true;
+  try {
+    const root = m.parent_id || m.id;
+    const t = await api('GET', `/api/messages/${root}/thread`);
+    const context = [t.root, ...t.replies].filter((x) => x.id !== m.id).slice(-8).map((x) => `${x.agent ? `${x.user.name}'s ${x.agent}` : x.user.name}: ${String(x.body).slice(0, 400)}`).join('\n');
+    const r = await DESKTOP.agentDecide({ agent: id, author: S.me.name, context, text: m.body });
+    if (r && r.ok) respond = r.respond;
+  } catch { /* if the check fails, fall back to answering */ }
+  if (respond) askAgent(m, id, true); else agentListen.set(listenKey(m, id), Date.now()); // not for me: keep watching
+}
 function renderListening() {
   const el = $('#thread-listen'); if (!el) return;
   const t = S.thread && S.thread.root, id = t && listeningAgent({ topic_id: t.topic_id, id: t.id, parent_id: t.id });
@@ -238,7 +252,7 @@ function handleEvent(ev) {
       if (m.user.id === S.me.id && !m.via_ai) {
         const hit = (id) => new RegExp(`(^|[^\\w])@${id}\\b`, 'i').test(m.body);
         const id = activeAgents().find(hit);
-        if (id) askAgent(m, id); else { const off = AGENT_IDS.find(hit); if (off) agentUnavailable(m, off); else { const L = listeningAgent(m); if (L && activeAgents().includes(L)) askAgent(m, L, true); } }
+        if (id) askAgent(m, id); else { const off = AGENT_IDS.find(hit); if (off) agentUnavailable(m, off); else { const L = listeningAgent(m); if (L && activeAgents().includes(L)) followUp(m, L); } }
       }
       clearTyping(m.user.id, m.topic_id, m.parent_id);
       if (m.user.id === S.me.id && allLocal().some((x) => x.pending && !x.failed && x.body === m.body && (x.parent_id || null) === (m.parent_id || null))) break; // our own; the POST reply swaps it in

@@ -100,6 +100,28 @@ function ask({ agent, server, token, text, topic, messageId, parentId, author, t
     });
   }));
 }
+// A quick yes/no before a listening agent starts working: is this message meant for it? Nothing is shown to the team yet.
+function decide({ agent, author, context, text }) {
+  const A = AGENTS[agent];
+  if (!A) return Promise.resolve({ ok: false });
+  return findBin(agent).then((bin) => new Promise((resolve) => {
+    if (!bin) return resolve({ ok: false });
+    const prompt = `You are ${author}'s own ${A.label}, listening in a thread of their team's chat. You do not have to answer every message; answer only when it is addressed to you.\n\nRecent messages, oldest first:\n${context}\n\nNew message from ${author}:\n${text}\n\nIs the new message meant for you (a reply to you, an answer to something you asked, or a request or question aimed at you)? It is NOT for you if they are talking to a teammate, thinking out loud, or finishing the conversation. Reply with exactly one word: RESPOND or SKIP.`;
+    let args, outFile = null;
+    if (agent === 'claude') args = ['-p', prompt, '--model', 'haiku', '--tools', '', '--no-session-persistence', '--output-format', 'text'];
+    else { outFile = path.join(os.tmpdir(), `loft-decide-${process.pid}-${Date.now()}.txt`); args = ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral', '-o', outFile, prompt]; }
+    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'ignore'], cwd: os.tmpdir(), windowsHide: true });
+    let out = ''; child.stdout.on('data', (d) => { out += d; });
+    const timer = setTimeout(() => child.kill(), 45_000);
+    child.on('error', () => { clearTimeout(timer); resolve({ ok: false }); });
+    child.on('close', () => {
+      clearTimeout(timer);
+      if (outFile) { try { out = fs.readFileSync(outFile, 'utf8'); } catch {} try { fs.unlinkSync(outFile); } catch {} }
+      const a = out.trim().toUpperCase();
+      resolve(a.includes('RESPOND') ? { ok: true, respond: true } : a.includes('SKIP') ? { ok: true, respond: false } : { ok: false });
+    });
+  }));
+}
 const stopAll = () => { for (const c of running) c.kill(); running.clear(); };
 
-module.exports = { AGENTS, status, ask, stopAll };
+module.exports = { AGENTS, status, ask, decide, stopAll };
