@@ -104,11 +104,11 @@ async function startApp() {
   $('#app').hidden = false;
   const [{ topics }, users] = await Promise.all([api('GET', '/api/topics'), api('GET', '/api/users')]);
   S.topics = topics; S.users = users.users; S.online = new Set(users.online);
-  $('#me').innerHTML = `${avatar(S.me, 'sm')}<span style="flex:1">${esc(S.me.name)}</span><button class="icon-btn" title="Sign out" data-action="logout">⎋</button>`;
+  $('#me').innerHTML = `${avatar(S.me, 'sm')}<span style="flex:1">${esc(S.me.name)}</span><button class="icon-btn" title="Notifications" data-action="notify-open">🔔</button><button class="icon-btn" title="Sign out" data-action="logout">⎋</button>`;
   renderTeam();
   connectEvents();
-  if (window.Notification && Notification.permission === 'default') {
-    document.addEventListener('click', () => Notification.requestPermission().catch(() => {}), { once: true });
+  if (window.Notification && Notification.permission === 'default' && !localStorage.getItem('loft_notify_asked')) {
+    localStorage.setItem('loft_notify_asked', '1'); setTimeout(notifyModal, 1500); // ask once, with a clear button
   }
   window.addEventListener('hashchange', onRoute);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') markRead(); });
@@ -370,6 +370,22 @@ function maybeNotify(m) {
   });
   n.onclick = () => { DESKTOP ? DESKTOP.focus() : window.focus(); goMessage(m); n.close(); };
   if (DESKTOP && mentionsMe) DESKTOP.attention();
+}
+function notifyModal() {
+  const p = window.Notification ? Notification.permission : 'unsupported';
+  const where = DESKTOP ? (navigator.platform.startsWith('Mac') ? 'System Settings → Notifications → Loft' : 'Windows Settings → System → Notifications → Loft') : 'your browser’s site settings (the lock icon by the address)';
+  const msg = p === 'granted' ? '<b>On.</b> You will get a notification when someone posts and you are not looking at that chat. It is loud when you are mentioned or someone replies in your thread.'
+    : p === 'denied' ? `<b>Blocked.</b> Loft was told no, so it can’t ask again. Turn it back on in ${where}, then reopen Loft.`
+    : p === 'unsupported' ? '<b>Not supported</b> in this browser. Try the desktop app, or Chrome, Edge or Firefox.'
+    : '<b>Not on yet.</b> Press the button and allow it when your computer asks.';
+  openModal(`<h3>🔔 Notifications</h3><p style="margin:0 0 12px;line-height:1.5">${msg}</p>
+    <p class="muted" style="margin:0 0 14px;font-size:13px">They only work while Loft is open (the window can be closed on the desktop app, as long as it is still running). ${DESKTOP ? `On your computer also check ${where} and that Focus / Do Not Disturb is off.` : ''}</p>
+    <div class="actions"><button type="button" class="btn" data-close>Close</button>${p === 'default' ? '<button type="button" class="btn primary" data-action="notify-enable">Turn on</button>' : ''}${p === 'granted' ? '<button type="button" class="btn primary" data-action="notify-test">Send a test</button>' : ''}</div>`);
+}
+async function notifyEnable() { try { await Notification.requestPermission(); } catch {} notifyModal(); if (window.Notification && Notification.permission === 'granted') notifyTest(); }
+function notifyTest() {
+  try { const n = new Notification('Loft', { body: 'Notifications are working. You will see this when someone writes to you.', tag: 'loft-test' }); n.onclick = () => n.close(); toast('Sent a test notification. Nothing showing? Check your computer’s notification settings for Loft.'); }
+  catch (e) { toast('Could not show a notification: ' + e.message); }
 }
 function updateBadge() {
   const total = S.topics.filter((t) => !t.archived).reduce((a, t) => a + (t.unread || 0), 0);
@@ -1124,6 +1140,9 @@ document.addEventListener('click', async (e) => {
       case 'download-mcp': return downloadMcp();
       case 'reveal-key': $('#secret').textContent = S.token; return;
       case 'copy': await navigator.clipboard.writeText(el.dataset.text); return toast('Copied');
+      case 'notify-open': return notifyModal();
+      case 'notify-enable': return notifyEnable();
+      case 'notify-test': return notifyTest();
       case 'logout': if (confirm('Sign out? Copy your sign-in key first (Connect AI) if you want to sign back in as the same person.')) { localStorage.removeItem('loft_token'); location.reload(); } return;
       case 'summarize-hint': {
         const t = currentTopic();
