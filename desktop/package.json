@@ -39,6 +39,8 @@
     },
     "mac": {
       "category": "public.app-category.productivity",
+    "hardenedRuntime": true,
+    "gatekeeperAssess": false,
       "target": [
         {
           "target": "dmg",

@@ -6,11 +6,19 @@
 // that opens the download page instead. Opening the new .dmg and dragging Loft into
 // Applications replaces the old copy; nothing needs deleting and your sign-in is kept.
 const { app, dialog, shell } = require('electron');
+const { execFileSync } = require('node:child_process');
 const { autoUpdater } = require('electron-updater');
 
 const RELEASES = 'https://github.com/Zane-122/loft/releases/latest';
 const CHECK_EVERY = 4 * 60 * 60 * 1000;
 const isMac = process.platform === 'darwin';
+// Signed (Developer ID) Mac builds can replace themselves like Windows ones; unsigned ones only send you to the download page.
+const macSigned = () => {
+  if (!isMac) return false;
+  try { return /Authority=Developer ID Application/.test(String(execFileSync('codesign', ['-dvv', process.execPath.replace(/\.app\/Contents\/.*$/, '.app')], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' }) || '')); }
+  catch (e) { return /Authority=Developer ID Application/.test(String(e.stderr || '')); }
+};
+const manualMac = isMac && !macSigned();
 
 let getWindow = () => null;
 let manualCheck = false;
@@ -19,12 +27,12 @@ let promptedFor = null;
 function setupUpdates(windowGetter) {
   getWindow = windowGetter;
   if (!app.isPackaged) return; // nothing to update when running from source
-  autoUpdater.autoDownload = !isMac;
+  autoUpdater.autoDownload = !manualMac;
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.logger = console;
 
   autoUpdater.on('update-available', async (info) => {
-    if (!isMac || promptedFor === info.version) return;
+    if (!manualMac || promptedFor === info.version) return;
     promptedFor = info.version;
     const { response } = await dialog.showMessageBox(getWindow(), {
       type: 'info', buttons: ['Download', 'Later'], defaultId: 0, cancelId: 1,
