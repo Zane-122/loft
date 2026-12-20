@@ -348,13 +348,13 @@ function renderHeader() {
   const t = currentTopic(); const tab = S.route.tab;
   if (!t) {
     const title = { notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar', map: '✦ Idea map' }[tab] || '';
-    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'map' ? 'How your team’s ideas connect · kept up to date by AI' : 'Across every topic'}</span></div>`;
+    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'map' ? 'How your team’s ideas connect · kept up to date by AI' : 'Across every topic'}</span></div>`;
     return;
   }
   const tabs = [['chat', 'Chat', ''], ['notes', 'Notes', t.note_count], ['ideas', 'Ideas', t.open_ideas], ['calendar', 'Calendar', t.upcoming_events], ['pins', 'Pinned', '']];
   $('#main-header').innerHTML = `
     <div class="main-title">
-      <h2>#${esc(t.name)}</h2>
+      <button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>#${esc(t.name)}</h2>
       <span class="desc" data-action="edit-topic" title="Edit topic">${t.description ? esc(t.description) : 'Add a description'}</span>
       ${t.archived ? '<span class="chip">archived</span>' : ''}
       <span class="spacer"></span>
