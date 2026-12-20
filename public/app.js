@@ -292,6 +292,7 @@ async function onRoute() {
   if (S.noteDirty) await saveNote();
   const prev = S.route;
   S.route = { ...r, topicId: topic ? topic.id : null };
+  $('#app').classList.remove('drawer');
   const sameView = prev.topicId === S.route.topicId && prev.tab === r.tab;
   renderSidebar(); renderHeader();
   if (r.tab !== 'chat' && r.tab !== 'pins' && S.thread) closeThread();
@@ -1101,6 +1102,9 @@ document.addEventListener('click', async (e) => {
       case 'conflict-mine': S.note.version = S.noteConflict.version; S.noteConflict = null; renderConflict(); return saveNote();
       case 'idea-new': return ideaModal(null, { status: el.dataset.status });
       case 'idea-vote': e.stopPropagation(); return api('POST', `/api/ideas/${id}/vote`);
+      case 'native-switch': e.preventDefault(); window.webkit.messageHandlers.loft.postMessage('change-server'); return;
+      case 'menu': $('#app').classList.toggle('drawer'); return;
+      case 'menu-close': $('#app').classList.remove('drawer'); return;
       case 'idea-filter': S.ideaFilter = el.dataset.f; return renderBoard();
       case 'idea-open': return ideaModal(S.ideas.find((i) => i.id === id));
     }
@@ -1188,3 +1192,15 @@ window.addEventListener('beforeunload', (e) => { if (S.noteDirty) { saveNote(); 
 setInterval(() => { if (S.note && !S.noteDirty) setSaveState(); }, 30_000);
 
 boot().catch(fail);
+
+// Touch screens have no hover: tapping a message shows its actions bar.
+document.addEventListener('click', (e) => {
+  if (!matchMedia('(hover: none)').matches) return;
+  const msg = e.target.closest('.msg');
+  for (const m of $$('.msg.tap-open')) if (m !== msg) m.classList.remove('tap-open');
+  if (!msg || e.target.closest('a, button, input, textarea, .msg-actions, .reaction, .att')) return;
+  msg.classList.toggle('tap-open');
+});
+
+// Inside the iOS app the sign-in screen can hand control back to the native server picker.
+if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.loft && $('#native-switch')) $('#native-switch').hidden = false;

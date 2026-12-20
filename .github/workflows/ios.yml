@@ -1,0 +1,30 @@
+# Compiles the iOS app on a macOS runner (there is no Xcode on a typical dev machine) and keeps the
+# simulator build as an artifact. Signing for a real device or the App Store needs an Apple developer
+# account: open ios/ in Xcode (see ios/README.md).
+name: Build iOS app
+
+on:
+  push:
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Build for the iOS Simulator
+        run: |
+          xcodebuild -project Loft.xcodeproj -scheme Loft -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | tail -40
+      - run: cd build/Build/Products/Release-iphonesimulator && ditto -c -k --keepParent Loft.app "$GITHUB_WORKSPACE/Loft-simulator.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Loft-iOS-simulator
+          path: Loft-simulator.zip

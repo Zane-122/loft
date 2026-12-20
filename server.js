@@ -1082,7 +1082,7 @@ route('GET', '/api/mcp/script', ({ req, user }) => {
 
 
 // ---------------------------------------------------------------- static files
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
 function serveStatic(req, res, pathname) {
   const pub = path.join(ROOT, 'public');
   let file = path.normalize(path.join(pub, decodeURIComponent(pathname)));

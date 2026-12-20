@@ -90,14 +90,14 @@ function fitTarget(pad = 70) {
   if (!M.nodes.length) return { tx: M.w / 2, ty: M.h / 2, tk: 1 };
   let x0 = 1e9; let y0 = 1e9; let x1 = -1e9; let y1 = -1e9;
   for (const n of M.nodes) { x0 = Math.min(x0, n.x - n.r - 30); x1 = Math.max(x1, n.x + n.r + 30); y0 = Math.min(y0, n.y - n.r - 20); y1 = Math.max(y1, n.y + n.r + 44); }
-  const free = M.w - (M.sel ? 340 : 0); const fh = M.h - 130;
+  const mob = M.w < 720; const free = M.w - (M.sel && !mob ? 340 : 0); const fh = M.h - (mob ? (M.sel ? M.h * 0.55 : 150) : 130);
   const k = clamp(Math.min((free - pad) / (x1 - x0), (fh - pad) / (y1 - y0)), 0.25, 1.35);
   return { tk: k, tx: free / 2 - ((x0 + x1) / 2) * k, ty: 70 + fh / 2 - ((y0 + y1) / 2) * k };
 }
 function fit(user) { const f = fitTarget(); Object.assign(M.cam, f); if (user) M.userMoved = false; }
 function focusOn(n) {
-  const k = Math.max(M.cam.tk, 0.95); const free = M.w - 340;
-  M.cam.tk = k; M.cam.tx = free / 2 - n.x * k; M.cam.ty = M.h / 2 - n.y * k; M.userMoved = true;
+  const k = Math.max(M.cam.tk, 0.95); const mob = M.w < 720; const free = M.w - (mob ? 0 : 340);
+  M.cam.tk = k; M.cam.tx = free / 2 - n.x * k; M.cam.ty = (mob ? M.h * 0.27 : M.h / 2) - n.y * k; M.userMoved = true;
 }
 const toWorld = (px, py) => ({ x: (px - M.cam.x) / M.cam.k, y: (py - M.cam.y) / M.cam.k });
 function zoomAt(px, py, factor) {
@@ -241,13 +241,18 @@ function nodeAt(px, py) {
 }
 function bindCanvas(cv) {
   const pos = (e) => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  const ptrs = new Map(); let pinch = null;
   cv.addEventListener('pointerdown', (e) => {
-    const p = pos(e); const n = nodeAt(p.x, p.y); cv.setPointerCapture(e.pointerId);
+    const p = pos(e); ptrs.set(e.pointerId, p);
+    if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1 }; if (M.drag && M.drag.node) M.drag.node.fixed = false; M.drag = null; return; }
+    const n = nodeAt(p.x, p.y); try { cv.setPointerCapture(e.pointerId); } catch {}
     M.drag = { node: n, sx: p.x, sy: p.y, lx: p.x, ly: p.y, moved: false, camx: M.cam.tx, camy: M.cam.ty };
     if (n) { n.fixed = true; }
   });
   cv.addEventListener('pointermove', (e) => {
-    const p = pos(e); const d = M.drag;
+    const p = pos(e); if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, p);
+    if (pinch && ptrs.size === 2) { const [a, b] = [...ptrs.values()]; const nd = Math.hypot(a.x - b.x, a.y - b.y) || 1; zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, nd / pinch.d); pinch.d = nd; return; }
+    const d = M.drag;
     if (d) {
       if (!d.moved && Math.hypot(p.x - d.sx, p.y - d.sy) > 4) d.moved = true;
       if (d.moved) {
@@ -259,6 +264,7 @@ function bindCanvas(cv) {
     const n = nodeAt(p.x, p.y); if (n !== M.hover) { M.hover = n; cv.style.cursor = n ? 'pointer' : 'grab'; }
   });
   const up = (e) => {
+    ptrs.delete(e.pointerId); if (pinch) { if (ptrs.size < 2) pinch = null; return; }
     const d = M.drag; if (!d) return; M.drag = null; cv.style.cursor = M.hover ? 'pointer' : 'grab';
     if (d.node) { d.node.fixed = false; if (!d.moved) selectNode(d.node); }
     else if (!d.moved) selectNode(null);

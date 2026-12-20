@@ -2,7 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#18181d">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Loft">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <title>Loft</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235b5bd6'/><path d='M9 22V10h3v9.5h7V22z' fill='white'/></svg>">
   <link rel="stylesheet" href="/style.css">
@@ -17,6 +24,7 @@
       <label id="invite-row" hidden>Invite code<input name="invite" autocomplete="off"></label>
       <button class="btn primary" type="submit">Join workspace</button>
       <p class="error" id="join-error"></p>
+      <p class="muted small" id="native-switch" hidden><a href="#" data-action="native-switch">Use a different server</a></p>
       <details class="muted small">
         <summary>Already have a sign-in key?</summary>
         <div class="row"><input name="key" placeholder="Paste your key" autocomplete="off"><button class="btn" type="button" id="key-signin">Sign in</button></div>
@@ -51,7 +59,9 @@
         <div class="me" id="me"></div>
       </div>
     </aside>
+    <div class="side-backdrop" data-action="menu-close"></div>
     <main class="main">
+      <button class="menu-btn" data-action="menu" aria-label="Menu">☰</button>
       <header class="main-header" id="main-header"></header>
       <div class="main-body" id="main-body"></div>
     </main>
