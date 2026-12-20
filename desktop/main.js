@@ -86,7 +86,7 @@ ipcMain.handle('agent-ask', async (e, req) => {
   if (!fromApp(e)) throw new Error('Not allowed');
   if (!claude.AGENTS[req.agent] || !(readConfig().agents || {})[req.agent]) return { ok: false, error: 'Turn that assistant on in Connect AI first.' };
   const str = (v, n) => String(v || '').slice(0, n);
-  return claude.ask({ agent: req.agent, server: serverOrigin(), token: str(req.token, 200), text: str(req.text, 8000), topic: str(req.topic, 60), messageId: Number(req.messageId) || 0, parentId: Number(req.parentId) || 0, author: str(req.author, 40) });
+  return claude.ask({ agent: req.agent, server: serverOrigin(), token: str(req.token, 200), text: str(req.text, 8000), topic: str(req.topic, 60), messageId: Number(req.messageId) || 0, parentId: Number(req.parentId) || 0, author: str(req.author, 40), task: req.task === 'map' ? 'map' : '' });
 });
 app.on('before-quit', () => claude.stopAll());
 ipcMain.on('badge', (_e, n) => { const count = Math.max(0, Number(n) || 0); app.setBadgeCount(count); });

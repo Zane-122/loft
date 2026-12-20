@@ -1,7 +1,7 @@
 // Loft MCP tools, served by the Loft server itself (POST /mcp) so every client gets new tools
 // on deploy. The stdio file people download (mcp/loft-mcp.js) only forwards to this.
 export const VERSION = '2.0.0';
-export const INSTRUCTIONS = 'Loft is the team\'s chat + shared notes + ideas board + calendar. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked; messages can carry PDF attachments (read them with read_pdf, send with attach_pdf); the calendar holds team events (call list_events first to get today\'s date and the user\'s timezone). Read before you write. Cite messages as [msg id]. Only post messages or PDFs, edit notes, change ideas or calendar events when the user asks; prefer update_note mode "append" over "replace".';
+export const INSTRUCTIONS = 'Loft is the team\'s chat + shared notes + ideas board + calendar. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked; messages can carry PDF attachments (read them with read_pdf, send with attach_pdf); the calendar holds team events (call list_events first to get today\'s date and the user\'s timezone). Read before you write. Cite messages as [msg id]. The idea map is a read-only graph of how the team\'s ideas connect; only the AI changes it, through update_idea_map, and only when the user asks to update/refresh it (see the update_idea_map prompt). Only post messages or PDFs, edit notes, change ideas or calendar events when the user asks; prefer update_note mode "append" over "replace".';
 
 const STATUSES = ['new', 'exploring', 'doing', 'done', 'parked'];
 const DOWS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -430,6 +430,50 @@ export function createMcp({ api, tz, base }) {
         return `${pinned ? 'Pinned' : 'Unpinned'} msg ${message_id}.`;
       },
     },
+    {
+      name: 'get_idea_map',
+      description: 'Show the idea map: a graph where each idea is a node (weight 1-5 = how important/discussed) and related ideas are joined by weighted edges (weight 1-5 = how strongly related, with a short reason). People cannot edit it; only the AI does, via update_idea_map. Read this before updating so you extend the map instead of duplicating nodes.',
+      inputSchema: { type: 'object', properties: {} },
+      annotations: RO,
+      async run() {
+        const { nodes, edges, unscanned, last } = await api('GET', '/api/map');
+        if (!nodes.length) return `The idea map is empty. ${unscanned} message${unscanned === 1 ? '' : 's'} have not been scanned yet.`;
+        const name = new Map(nodes.map((n) => [n.id, n.title]));
+        const lines = nodes.map((n) => `- [node ${n.id}] ${n.title} (weight ${n.weight}${n.topic_name ? `, #${n.topic_name}` : ''}${n.idea_id ? `, board idea ${n.idea_id}` : ''})${n.summary ? `: ${n.summary}` : ''}`);
+        const links = edges.map((e) => `- ${name.get(e.a)} ↔ ${name.get(e.b)} (weight ${e.weight})${e.label ? `: ${e.label}` : ''}`);
+        return `IDEAS (${nodes.length})\n${lines.join('\n')}\n\nCONNECTIONS (${edges.length})\n${links.join('\n') || '(none yet)'}\n\n${unscanned} message${unscanned === 1 ? '' : 's'} not yet scanned for ideas.${last ? ` Last updated ${fmtTime(last.at)} by ${last.by}.` : ''}`;
+      },
+    },
+    {
+      name: 'unmapped_messages',
+      description: 'List chat messages that have not been looked at for the idea map yet (oldest first, skipping AI messages, tiny messages and ones already turned into board ideas). After reading them, pass every id you looked at in update_idea_map "scanned" so they are not shown again, including ones that held no idea.',
+      inputSchema: { type: 'object', properties: { topic: { ...topicArg, description: 'Only this topic (optional)' }, limit: { type: 'number', description: 'Default 60, max 150' } } },
+      annotations: RO,
+      async run({ topic, limit }) {
+        const { messages, remaining } = await api('GET', `/api/map/unused${qs({ topic: topic && String(topic).replace(/^#/, ''), limit })}`);
+        if (!messages.length) return 'Nothing new: every message has been scanned for the idea map.';
+        return `${messages.length} unscanned message${messages.length === 1 ? '' : 's'}${remaining > 0 ? ` (${remaining} more after these)` : ''}:\n\n${messages.map((m) => `#${m.topic_name}${m.parent_id ? ` (thread under msg ${m.parent_id})` : ''}\n${fmtMsg(m)}`).join('\n\n')}`;
+      },
+    },
+    {
+      name: 'update_idea_map',
+      description: 'Add to or tidy the idea map in one atomic call. Only when the user asked you to update/refresh the map. nodes: ideas to add or update (matched by title, case-insensitive; give "sources" = the message ids the idea came from, "weight" 1-5, a 1-2 sentence "summary", optional "topic"). edges: connections between ideas by title or node id, with "weight" 1-5 and a short "label" saying why they relate. scanned: ids of messages you looked at (also those with no idea). remove_nodes / remove_edges: to merge duplicates or fix mistakes. Group related messages into ONE node rather than one node per message, and connect every new node to at least one other when a real relationship exists.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          nodes: { type: 'array', items: { type: 'object', required: ['title'], properties: { title: { type: 'string', description: 'Short noun phrase, max 80 chars' }, summary: { type: 'string' }, weight: { type: 'number', description: '1-5 importance' }, topic: topicArg, sources: { type: 'array', items: { type: 'number' }, description: 'Message ids this idea came from' }, idea_id: { type: 'number', description: 'Linked Ideas-board card id (optional)' } } } },
+          edges: { type: 'array', items: { type: 'object', required: ['from', 'to'], properties: { from: { type: 'string', description: 'Node title or id' }, to: { type: 'string', description: 'Node title or id' }, weight: { type: 'number', description: '1-5 relatedness' }, label: { type: 'string', description: 'Why they are related, max 80 chars' } } } },
+          scanned: { type: 'array', items: { type: 'number' }, description: 'Message ids you have looked at' },
+          remove_nodes: { type: 'array', items: { type: 'string' }, description: 'Node titles or ids to delete' },
+          remove_edges: { type: 'array', items: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } } },
+        },
+      },
+      annotations: WRITE,
+      async run({ nodes, edges, scanned, remove_nodes, remove_edges }) {
+        const r = await api('POST', '/api/map/update', { nodes, edges, scanned, remove_nodes, remove_edges });
+        return `Idea map updated: ${r.added} added, ${r.updated} updated, ${r.linked} new connection${r.linked === 1 ? '' : 's'}${r.removed ? `, ${r.removed} removed` : ''}. ${r.unscanned} message${r.unscanned === 1 ? '' : 's'} still unscanned${r.unscanned ? ' (call unmapped_messages again)' : ''}.`;
+      },
+    },
   ];
 
   // ------------------------------------------------------------------ prompts (show up as slash-commands / templates in clients)
@@ -453,6 +497,17 @@ export function createMcp({ api, tz, base }) {
       arguments: [{ name: 'hours', description: 'How far back (default 24)' }],
       text: ({ hours = 24 }) => `Catch me up on Loft. Call list_topics, then get_activity with hours=${hours}.
   Give me a short digest grouped by topic: what happened, anything that mentions me or needs my reply (quote [msg id]), decisions, and notes or ideas that changed. Put the most important items first. Keep it skimmable.`,
+    },
+    {
+      name: 'update_idea_map',
+      description: 'Scan new chat messages and grow the idea map',
+      arguments: [{ name: 'topic', description: 'Topic (optional, default: everything)' }],
+      text: ({ topic }) => `Update the Loft idea map${topic ? ` using #${String(topic).replace(/^#/, '')}` : ''}.
+  1. get_idea_map to see the ideas and connections that already exist.
+  2. unmapped_messages${topic ? ` (topic=${topic})` : ''} to read what has not been scanned yet. Read threads with read_thread when a message only makes sense in context.
+  3. Group what you read into distinct ideas, proposals, problems and themes. Reuse an existing node when the message is about it (same title) instead of making a near-duplicate, and do not change an existing node's topic or weight unless it is clearly wrong. Skip small talk, but still list those ids in "scanned".
+  4. Call update_idea_map once with: nodes (title, 1-2 sentence summary, weight 1-5, topic, sources = message ids), edges between related ideas (weight 1-5 and a short label saying why), and scanned = every message id you read.
+  5. If unmapped_messages said more remain, repeat from step 2 (at most 4 rounds). Finish with one or two sentences: how many ideas you added or updated, the strongest connection you found, and anything you were unsure about.`,
     },
     {
       name: 'organize_ideas',

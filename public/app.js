@@ -256,6 +256,7 @@ function handleEvent(ev) {
       if (inView) upsert(S.ideas, ev.idea); else S.ideas = S.ideas.filter((x) => x.id !== ev.idea.id);
       renderBoard(); refreshTopics(); break;
     }
+    case 'map.changed': case 'map.status': if (S.route.tab === 'map') mapEvent(ev); break;
     case 'calendar.changed': case 'calendar.deleted':
       if (S.route.tab === 'calendar') reloadCalendar();
       break;
@@ -267,7 +268,7 @@ function handleEvent(ev) {
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
   if (parts[0] === 't' && parts[1]) return { topic: parts[1].toLowerCase(), tab: parts[2] || 'chat', noteId: parts[3] ? Number(parts[3]) : null };
-  if (['notes', 'ideas', 'pins', 'calendar'].includes(parts[0])) return { topic: null, tab: parts[0], noteId: parts[1] ? Number(parts[1]) : null };
+  if (['notes', 'ideas', 'pins', 'calendar', 'map'].includes(parts[0])) return { topic: null, tab: parts[0], noteId: parts[1] ? Number(parts[1]) : null };
   return null;
 }
 const topicHref = (t, tab = '') => `#/t/${encodeURIComponent(t.name)}${tab && tab !== 'chat' ? '/' + tab : ''}`;
@@ -300,6 +301,7 @@ async function onRoute() {
     else if (r.tab === 'ideas') { if (!sameView) await loadIdeas(); }
     else if (r.tab === 'pins') { if (!sameView) await loadPins(); }
     else if (r.tab === 'calendar') { if (!sameView) await loadCalendar(); }
+    else if (r.tab === 'map') { if (!sameView) await loadMap(); }
   } catch (e) { fail(e); }
 }
 // After a reconnect, force the current view to reload (events may have been missed).
@@ -344,8 +346,8 @@ function renderTeam() {
 function renderHeader() {
   const t = currentTopic(); const tab = S.route.tab;
   if (!t) {
-    const title = { notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar' }[tab] || '';
-    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><h2>${title}</h2><span class="desc" style="cursor:default">Across every topic</span></div>`;
+    const title = { notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar', map: '✦ Idea map' }[tab] || '';
+    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'map' ? 'How your team’s ideas connect · kept up to date by AI' : 'Across every topic'}</span></div>`;
     return;
   }
   const tabs = [['chat', 'Chat', ''], ['notes', 'Notes', t.note_count], ['ideas', 'Ideas', t.open_ideas], ['calendar', 'Calendar', t.upcoming_events], ['pins', 'Pinned', '']];
