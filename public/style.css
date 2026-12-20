@@ -737,3 +737,54 @@ form.composer.drop .composer-box { outline: 2px dashed var(--accent); outline-of
   .note-toolbar .save-state { flex-basis: 100%; order: 9; font-size: 11.5px; }
   .note-inner { padding-left: 14px !important; padding-right: 14px !important; }
 }
+
+/* ---------------------------------------------------------------- phones, app feel */
+.tabbar { display: none; }
+@media (max-width: 720px) {
+  :root { font-size: 16px; }
+  body { background: var(--bg); }
+  .tabbar { display: flex; flex: none; position: relative; z-index: 8; background: rgba(255, 255, 255, .94); -webkit-backdrop-filter: blur(18px) saturate(1.4); backdrop-filter: blur(18px) saturate(1.4);
+    border-top: 1px solid rgba(20, 20, 40, .09); padding: 6px 4px calc(4px + env(safe-area-inset-bottom)); }
+  .tb { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 4px 0; text-decoration: none; color: #8b8b97; font-size: 10.5px; font-weight: 600; letter-spacing: .01em; -webkit-tap-highlight-color: transparent; transition: color .15s, transform .12s; }
+  .tb svg { transition: transform .2s cubic-bezier(.3, 1.6, .5, 1); }
+  .tb:active svg { transform: scale(.88); }
+  .tb.on { color: var(--accent); } .tb.on svg { transform: translateY(-1px); }
+  /* the bar replaces the tab row under the title, so the header is just one slim row */
+  .main-header .tabs { display: none; }
+  .main-header { padding: 6px 12px 4px; border-bottom: 1px solid rgba(20, 20, 40, .07); }
+  .main-title h2 { font-size: 20px; letter-spacing: -.02em; }
+  .menu-btn { background: var(--bg-soft); border-radius: 50%; width: 36px; height: 36px; font-size: 17px; margin-left: 0; }
+  /* messages */
+  .msg { grid-template-columns: 36px 1fr; gap: 11px; padding: 6px 14px; }
+  .avatar { width: 36px; height: 36px; border-radius: 11px; font-size: 14px; }
+  .msg .body, .body { font-size: 16px; line-height: 1.42; }
+  .msg-head .name { font-size: 15.5px; } .msg-head .time { font-size: 12px; }
+  .msg-head { margin-bottom: 1px; }
+  .reaction { padding: 4px 9px; font-size: 14px; }
+  .messages .day-divider span { font-size: 12px; padding: 4px 13px; background: var(--bg-soft); border-color: transparent; }
+  /* composer: a roomy rounded field with a round send button */
+  .composer { padding: 6px 12px 8px; background: var(--bg); }
+  .composer-box { border-radius: 22px; padding: 6px 6px 4px 14px; background: var(--bg-soft); border-color: transparent; }
+  .composer-box:focus-within { background: var(--bg); border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .composer textarea { font-size: 16px; padding: 6px 2px 2px; }
+  .composer-bar .cbtn { width: 38px; height: 36px; border-radius: 50%; }
+  .send-btn { width: 36px !important; height: 36px !important; border-radius: 50% !important; }
+  .send-btn:disabled { background: #e1e1ea !important; color: #fff !important; }
+  .thread-panel .composer { padding-bottom: max(8px, calc(env(safe-area-inset-bottom) - 6px)); }
+  /* drawer: roomier rows */
+  .side-link, .topic-link, .team-member { min-height: 42px; font-size: 16px; }
+  .side-link { padding: 0 12px; border-radius: 11px; }
+  .side-search { height: 42px; }
+  .side-bottom .btn { height: 44px; font-size: 15px; border-radius: 12px; }
+  /* sheets and cards */
+  .modal h3 { font-size: 19px; }
+  .modal input, .modal textarea, .modal select { padding: 11px 12px; border-radius: 12px; }
+  .modal .btn { min-height: 42px; border-radius: 12px; }
+  .btn { min-height: 38px; }
+  .note-item, .card { border-radius: 14px; }
+  .board .col, .col { border-radius: 18px; }
+  .toast { border-radius: 14px; }
+  /* map and pages keep clear of the bar */
+  .map-foot { bottom: 12px; }
+  .map-panel { bottom: 10px; }
+}

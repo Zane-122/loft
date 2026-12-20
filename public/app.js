@@ -292,9 +292,10 @@ async function onRoute() {
   if (S.noteDirty) await saveNote();
   const prev = S.route;
   S.route = { ...r, topicId: topic ? topic.id : null };
+  if (topic) S.lastTopicId = topic.id;
   $('#app').classList.remove('drawer');
   const sameView = prev.topicId === S.route.topicId && prev.tab === r.tab;
-  renderSidebar(); renderHeader();
+  renderSidebar(); renderHeader(); renderTabbar();
   if (r.tab !== 'chat' && r.tab !== 'pins' && S.thread) closeThread();
   try {
     if (r.tab === 'chat') { if (!sameView) await loadChat(); }
@@ -343,6 +344,27 @@ function renderSidebar() {
 function renderTeam() {
   const users = [...S.users].sort((a, b) => (S.online.has(b.id) - S.online.has(a.id)) || a.name.localeCompare(b.name));
   $('#team-list').innerHTML = users.map((u) => `<div class="team-member"><span class="dot ${S.online.has(u.id) ? 'on' : ''}"></span>${esc(u.name)}${u.id === S.me.id ? ' <span style="color:var(--side-muted)">(you)</span>' : ''}</div>`).join('');
+}
+// Phone bottom bar: Chat · Notes · Ideas · Map · Calendar. Inside a topic it stays in that topic.
+const TAB_ICONS = {
+  chat: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H11l-4.2 3.6a.5.5 0 0 1-.8-.4V16h-.5A2.5 2.5 0 0 1 4 13.5z"/>',
+  notes: '<path d="M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
+  ideas: '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V17h5v-1.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/>',
+  map: '<circle cx="6" cy="7" r="2.2"/><circle cx="18" cy="6" r="2.2"/><circle cx="12" cy="18" r="2.6"/><path d="M7.8 8.2l3 7.6M16.6 7.8l-3.6 8.2M8.2 6.8l7.6-.6"/>',
+  calendar: '<rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M8.5 3v4M15.5 3v4"/>',
+};
+function renderTabbar() {
+  const bar = $('#tabbar'); if (!bar) return;
+  const t = currentTopic(); const tab = S.route.tab;
+  const home = t || topicById(S.lastTopicId) || S.topics.find((x) => !x.archived) || S.topics[0];
+  const items = [
+    ['chat', 'Chat', home ? topicHref(home) : '#/', tab === 'chat' || tab === 'pins'],
+    ['notes', 'Notes', t ? topicHref(t, 'notes') : '#/notes', tab === 'notes'],
+    ['ideas', 'Ideas', t ? topicHref(t, 'ideas') : '#/ideas', tab === 'ideas'],
+    ['map', 'Map', '#/map', tab === 'map'],
+    ['calendar', 'Calendar', t ? topicHref(t, 'calendar') : '#/calendar', tab === 'calendar'],
+  ];
+  bar.innerHTML = items.map(([k, label, href, on]) => `<a class="tb ${on ? 'on' : ''}" href="${href}"><svg viewBox="0 0 24 24" width="25" height="25" fill="${on && k !== 'map' ? 'currentColor' : 'none'}" fill-opacity=".14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${TAB_ICONS[k]}</svg><span>${label}</span></a>`).join('');
 }
 function renderHeader() {
   const t = currentTopic(); const tab = S.route.tab;
