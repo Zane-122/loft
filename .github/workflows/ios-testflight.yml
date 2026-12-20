@@ -23,6 +23,7 @@ jobs:
     steps:
       - name: Check the signing secrets are set
         id: gate
+        working-directory: ${{ github.workspace }}
         run: |
           missing=""
           for v in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 APPLE_TEAM_ID IOS_BUNDLE_ID; do [ -n "${!v}" ] || missing="$missing $v"; done
