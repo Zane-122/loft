@@ -1,5 +1,5 @@
 // Loft desktop: a thin, secure Electron shell around your team's hosted Loft workspace.
-const { app, BrowserWindow, Menu, shell, ipcMain, session, dialog } = require('electron');
+const { app, BrowserWindow, Menu, shell, ipcMain, session, dialog, Notification } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { setupUpdates, checkNow } = require('./updater');
@@ -87,6 +87,19 @@ ipcMain.handle('agent-ask', async (e, req) => {
   if (!claude.AGENTS[req.agent] || !(readConfig().agents || {})[req.agent]) return { ok: false, error: 'Turn that assistant on in Connect AI first.' };
   const str = (v, n) => String(v || '').slice(0, n);
   return claude.ask({ agent: req.agent, server: serverOrigin(), token: str(req.token, 200), text: str(req.text, 8000), topic: str(req.topic, 60), messageId: Number(req.messageId) || 0, parentId: Number(req.parentId) || 0, author: str(req.author, 40), task: req.task === 'map' ? 'map' : '', followup: !!req.followup });
+});
+// Native notifications from the main process: this is what makes macOS and Windows register Loft and ask for permission.
+const live = new Set();
+ipcMain.handle('notify', (e, o) => {
+  if (!fromApp(e)) throw new Error('Not allowed');
+  if (!Notification.isSupported()) return { ok: false, error: 'This computer does not support notifications.' };
+  const n = new Notification({ title: String(o.title || 'Loft').slice(0, 120), body: String(o.body || '').slice(0, 300), silent: !!o.silent });
+  live.add(n);
+  n.on('click', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.send('notify-click', String(o.tag || '')); } });
+  n.on('close', () => live.delete(n));
+  n.on('failed', () => live.delete(n));
+  n.show();
+  return { ok: true };
 });
 ipcMain.handle('agent-decide', async (e, req) => {
   if (!fromApp(e)) throw new Error('Not allowed');

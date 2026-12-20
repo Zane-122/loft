@@ -107,8 +107,10 @@ async function startApp() {
   $('#me').innerHTML = `${avatar(S.me, 'sm')}<span style="flex:1">${esc(S.me.name)}</span><button class="icon-btn" title="Notifications" data-action="notify-open">🔔</button><button class="icon-btn" title="Sign out" data-action="logout">⎋</button>`;
   renderTeam();
   connectEvents();
-  if (window.Notification && Notification.permission === 'default' && !localStorage.getItem('loft_notify_asked')) {
-    localStorage.setItem('loft_notify_asked', '1'); setTimeout(notifyModal, 1500); // ask once, with a clear button
+  if (!localStorage.getItem('loft_notify_asked') && ((DESKTOP && DESKTOP.notify) || (window.Notification && Notification.permission === 'default'))) {
+    localStorage.setItem('loft_notify_asked', '1');
+    if (DESKTOP && DESKTOP.notify) setTimeout(notifyTest, 2500); // the first real notification is what makes macOS / Windows ask
+    else setTimeout(notifyModal, 1500);
   }
   window.addEventListener('hashchange', onRoute);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') markRead(); });
@@ -356,8 +358,17 @@ function reloadView() { S.route = { ...S.route, topicId: -1, tab: '' }; onRoute(
 // ------------------------------------------------------------------ sidebar & header
 // ------------------------------------------------------------------ notifications & unread badge
 const DESKTOP = window.loftDesktop || null;
+const notifyReady = () => !!(DESKTOP && DESKTOP.notify) || !!(window.Notification && Notification.permission === 'granted');
+function pushNotify({ title, body, tag, silent, onclick }) {
+  if (DESKTOP && DESKTOP.notify) { notifyClicks.set(tag, onclick); return DESKTOP.notify({ title, body, tag, silent }); }
+  const n = new Notification(title, { body, tag, silent }); n.onclick = () => { window.focus(); onclick(); n.close(); }; return Promise.resolve({ ok: true });
+}
+const notifyClicks = new Map();
+if (DESKTOP && DESKTOP.onNotifyClick) DESKTOP.onNotifyClick((tag) => { const f = notifyClicks.get(tag); notifyClicks.delete(tag); if (f) f(); });
 function maybeNotify(m) {
-  if (m.user.id === S.me.id || !window.Notification || Notification.permission !== 'granted') return;
+  const own = m.user.id === S.me.id;
+  if (own && !(m.via_ai && m.agent)) return; // your own typing never notifies, but your agent's replies do
+  if (!notifyReady()) return;
   const focused = document.visibilityState === 'visible' && document.hasFocus();
   const viewing = (S.route.tab === 'chat' && S.route.topicId === m.topic_id && !m.parent_id) || (S.thread && S.thread.root.id === m.parent_id);
   if (focused && viewing) return;
@@ -365,14 +376,12 @@ function maybeNotify(m) {
   const myThread = S.thread && S.thread.root.id === m.parent_id;
   // When the app is focused, only interrupt for things aimed at you.
   if (focused && !mentionsMe && !myThread) return;
-  const n = new Notification(`${authorName(m)}${m.via_ai && !m.agent ? ' (via AI)' : ''} in #${m.topic_name}${m.parent_id ? ' · thread' : ''}`, {
-    body: m.body.replace(/[*_`>#]/g, '').slice(0, 180), tag: `loft-${m.id}`, silent: !mentionsMe && !myThread,
-  });
-  n.onclick = () => { DESKTOP ? DESKTOP.focus() : window.focus(); goMessage(m); n.close(); };
+  pushNotify({ title: `${authorName(m)}${m.via_ai && !m.agent ? ' (via AI)' : ''} in #${m.topic_name}${m.parent_id ? ' · thread' : ''}`,
+    body: m.body.replace(/[*_`>#]/g, '').slice(0, 180), tag: `loft-${m.id}`, silent: own ? false : (!mentionsMe && !myThread), onclick: () => goMessage(m) });
   if (DESKTOP && mentionsMe) DESKTOP.attention();
 }
 function notifyModal() {
-  const p = window.Notification ? Notification.permission : 'unsupported';
+  const p = DESKTOP && DESKTOP.notify ? 'granted' : window.Notification ? Notification.permission : 'unsupported';
   const where = DESKTOP ? (navigator.platform.startsWith('Mac') ? 'System Settings → Notifications → Loft' : 'Windows Settings → System → Notifications → Loft') : 'your browser’s site settings (the lock icon by the address)';
   const msg = p === 'granted' ? '<b>On.</b> You will get a notification when someone posts and you are not looking at that chat. It is loud when you are mentioned or someone replies in your thread.'
     : p === 'denied' ? `<b>Blocked.</b> Loft was told no, so it can’t ask again. Turn it back on in ${where}, then reopen Loft.`
@@ -383,8 +392,8 @@ function notifyModal() {
     <div class="actions"><button type="button" class="btn" data-close>Close</button>${p === 'default' ? '<button type="button" class="btn primary" data-action="notify-enable">Turn on</button>' : ''}${p === 'granted' ? '<button type="button" class="btn primary" data-action="notify-test">Send a test</button>' : ''}</div>`);
 }
 async function notifyEnable() { try { await Notification.requestPermission(); } catch {} notifyModal(); if (window.Notification && Notification.permission === 'granted') notifyTest(); }
-function notifyTest() {
-  try { const n = new Notification('Loft', { body: 'Notifications are working. You will see this when someone writes to you.', tag: 'loft-test' }); n.onclick = () => n.close(); toast('Sent a test notification. Nothing showing? Check your computer’s notification settings for Loft.'); }
+async function notifyTest() {
+  try { const r = await pushNotify({ title: 'Loft', body: 'Notifications are working. You will see this when someone writes to you.', tag: 'loft-test', silent: false, onclick: () => {} }); if (r && r.ok === false) return toast(r.error); toast('Sent a test notification. Nothing showing? Check your computer’s notification settings for Loft.'); }
   catch (e) { toast('Could not show a notification: ' + e.message); }
 }
 function updateBadge() {

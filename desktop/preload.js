@@ -11,5 +11,7 @@ contextBridge.exposeInMainWorld('loftDesktop', {
   agentEnable: (id, on) => ipcRenderer.invoke('agent-enable', id, on),
   agentAsk: (req) => ipcRenderer.invoke('agent-ask', req),
   agentDecide: (req) => ipcRenderer.invoke('agent-decide', req),
+  notify: (o) => ipcRenderer.invoke('notify', o),
+  onNotifyClick: (cb) => ipcRenderer.on('notify-click', (_e, tag) => cb(tag)),
   setServer: (url) => ipcRenderer.invoke('set-server', url),
 });
