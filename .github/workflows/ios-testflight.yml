@@ -10,7 +10,7 @@ on:
 
 jobs:
   testflight:
-    runs-on: macos-15
+    runs-on: macos-26
     defaults:
       run:
         working-directory: ios
@@ -30,12 +30,18 @@ jobs:
           if [ -n "$missing" ]; then echo "Skipping: add these GitHub secrets first:$missing (see ios/README.md)"; echo "ready=false" >> "$GITHUB_OUTPUT"; else echo "ready=true" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@v4
         if: steps.gate.outputs.ready == 'true'
+      - name: Use the newest Xcode (App Store Connect requires the iOS 26 SDK or later)
+        if: steps.gate.outputs.ready == 'true'
+        working-directory: ${{ github.workspace }}
+        run: |
+          X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1); echo "Using $X"; sudo xcode-select -s "$X"; xcodebuild -version
       - name: Install XcodeGen and generate the project
         if: steps.gate.outputs.ready == 'true'
         run: brew install xcodegen && xcodegen generate
       - name: Archive (signed automatically with your account)
         if: steps.gate.outputs.ready == 'true'
         run: |
+          set -eo pipefail
           KEY="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
           printf '%s\n' "$ASC_KEY_P8" > "$KEY"
           VERSION="${GITHUB_REF_NAME#v}"; case "$VERSION" in [0-9]*) ;; *) VERSION="" ;; esac
@@ -47,6 +53,7 @@ jobs:
       - name: Export and upload to TestFlight
         if: steps.gate.outputs.ready == 'true'
         run: |
+          set -eo pipefail
           KEY="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
           cat > ExportOptions.plist <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
