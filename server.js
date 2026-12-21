@@ -594,6 +594,19 @@ route('GET', '/api/new', ({ user }) => {
   const full = items.map((i) => ({ ...i, root: byId.get(i.root_id), latest: byId.get(i.latest_id) })).filter((i) => i.root && i.latest);
   return { items: full, count: full.length, mentions: full.filter((i) => i.mentioned).length };
 });
+// Owner-only: permanently delete every message (and its attachments) for everyone. Notes, ideas and the calendar stay.
+route('POST', '/api/admin/clear-messages', ({ user, body, viaAi }) => {
+  if (viaAi) fail(403, 'Only you can do this, not an AI');
+  const owner = q('SELECT MIN(id) AS id FROM users').get().id;
+  if (user.id !== owner) fail(403, 'Only the person who created this workspace can clear all messages');
+  if (body.confirm !== 'DELETE ALL MESSAGES') fail(400, 'Confirmation text is missing');
+  for (const f of q('SELECT * FROM files').all()) removeFile(f);
+  const n = q('SELECT COUNT(*) c FROM messages').get().c;
+  q('DELETE FROM messages').run();
+  q('DELETE FROM reads').run(); q('DELETE FROM thread_reads').run(); q('DELETE FROM new_state').run();
+  broadcast('messages.cleared', {});
+  return { ok: true, deleted: n };
+});
 route('GET', '/api/new/count', ({ user }) => { const items = computeNew(user); return { count: items.length, mentions: items.filter((i) => i.mentioned).length }; });
 route('POST', '/api/threads/:id/read', ({ params, user, body }) => {
   const m = getMessage(params.id); const root = m.parent_id || m.id;
