@@ -268,8 +268,8 @@ function handleEvent(ev) {
     case 'topic.changed': refreshTopics(); break;
     case 'message.created': {
       const m = ev.message;
-      maybeNotify(m);
-      if (m.user.id === S.me.id && !m.via_ai) {
+      if (!document.body.classList.contains('thread-window')) maybeNotify(m);
+      if (m.user.id === S.me.id && !m.via_ai && !document.body.classList.contains('thread-window')) {
         const hit = (id) => new RegExp(`(^|[^\\w])@${id}\\b`, 'i').test(m.body);
         const id = activeAgents().find(hit);
         if (id) askAgent(m, id); else { const off = AGENT_IDS.find(hit); if (off) agentUnavailable(m, off); else { const L = listeningAgent(m); if (L && activeAgents().includes(L)) followUp(m, L); } }
@@ -343,6 +343,13 @@ const topicHref = (t, tab = '') => `#/t/${encodeURIComponent(t.name)}${tab && ta
 const noteHref = (n) => { const t = n.topic_id && topicById(n.topic_id); return S.route.topicId && t ? `${topicHref(t, 'notes')}/${n.id}` : `#/notes/${n.id}`; };
 
 async function onRoute() {
+  const tw = location.hash.match(/^#\/thread\/(\d+)$/);
+  if (tw) { // a thread in its own window: no sidebar, no chat behind it
+    document.body.classList.add('thread-window');
+    S.route = { topic: null, tab: 'thread', topicId: null };
+    try { await openThread(Number(tw[1])); document.title = `Thread · #${S.thread.root.topic_name}`; } catch (e) { fail(e); }
+    return;
+  }
   const mm = location.hash.match(/^#\/m\/(\d+)$/);
   if (mm) {
     try { const { message } = await api('GET', `/api/messages/${mm[1]}`); const t = topicById(message.topic_id); if (t) history.replaceState(null, '', topicHref(t)); await onRoute(); jumpToMessage(message); }
@@ -802,7 +809,7 @@ async function openThread(id, flashId) {
   const panel = $('#thread-panel');
   const r = await api('GET', `/api/messages/${id}/thread`);
   S.thread = r;
-  panel.innerHTML = `<div class="thread-resize" title="Drag to resize"></div><div class="thread-head"><div><h3>Thread</h3><div class="muted">#${esc(r.root.topic_name)}</div></div><div class="thread-tools"><button class="icon-btn thread-pop" data-action="thread-popup" title="${threadPopup() ? 'Dock to the side' : 'Open as a popup'}">${threadPopup() ? '⇥' : '⧉'}</button><button class="icon-btn" data-action="close-thread" title="Close">✕</button></div></div>
+  panel.innerHTML = `<div class="thread-resize" title="Drag to resize"></div><div class="thread-head"><div><h3>Thread</h3><div class="muted">#${esc(r.root.topic_name)}</div></div><div class="thread-tools"><button class="icon-btn thread-pop" data-action="thread-popup" title="Open in a new window">⧉</button><button class="icon-btn" data-action="close-thread" title="Close">✕</button></div></div>
     <div class="listen-note" id="thread-listen" hidden></div>
     <div class="messages" id="thread-messages"></div>${composerHtml('thread', 'Reply…')}`;
   panel.hidden = false; applyThreadLayout();
@@ -860,27 +867,25 @@ async function loadNew(silent = false) {
     ? `<div class="new-bar"><span>${r.count} to catch up on${r.mentions ? ` · <b>${r.mentions}</b> ${r.mentions === 1 ? 'mention' : 'mentions'}` : ''}</span><button class="btn sm" data-action="new-read-all">Mark all as read</button></div>${r.items.map(newItemHtml).join('')}`
     : `<div class="empty"><h3>You’re all caught up</h3>Threads you’re in and anything that mentions you will show up here when you’ve missed it.</div>`;
 }
-// The thread panel can be dragged to any width, or shown as a popup in the middle of the screen.
-const threadPopup = () => localStorage.getItem('loft_thread_popup') === '1';
+// The thread panel can be dragged to any width, or opened in its own window.
 const threadWidth = () => Math.min(Math.max(Number(localStorage.getItem('loft_thread_w')) || 400, 300), Math.round(window.innerWidth * 0.7));
-function applyThreadLayout() {
-  const panel = $('#thread-panel'), pop = threadPopup();
-  panel.classList.toggle('popup', pop);
-  panel.style.setProperty('--thread-w', threadWidth() + 'px');
-  let bd = $('#thread-backdrop');
-  if (pop && !panel.hidden) { if (!bd) { bd = document.createElement('div'); bd.id = 'thread-backdrop'; bd.dataset.action = 'close-thread'; panel.before(bd); } }
-  else if (bd) bd.remove();
+function applyThreadLayout() { $('#thread-panel').style.setProperty('--thread-w', threadWidth() + 'px'); }
+function popOutThread() {
+  if (!S.thread) return;
+  const id = S.thread.root.id;
+  const w = window.open(`${location.origin}${location.pathname}#/thread/${id}`, `loft-thread-${id}`, 'popup,width=520,height=720');
+  if (!w) return toast('Your browser blocked the new window. Allow pop-ups for Loft and try again.');
+  closeThread();
 }
 document.addEventListener('pointerdown', (e) => {
-  const h = e.target.closest && e.target.closest('.thread-resize'); if (!h || threadPopup()) return;
+  const h = e.target.closest && e.target.closest('.thread-resize'); if (!h) return;
   e.preventDefault();
   const panel = $('#thread-panel'); document.body.classList.add('resizing');
   const move = (ev) => { const w = Math.min(Math.max(window.innerWidth - ev.clientX, 300), Math.round(window.innerWidth * 0.7)); localStorage.setItem('loft_thread_w', w); panel.style.setProperty('--thread-w', w + 'px'); };
   const up = () => { document.body.classList.remove('resizing'); document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); };
   document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.thread && threadPopup() && !$('#modal-root .modal')) closeThread(); });
-function closeThread() { S.thread = null; $('#thread-panel').hidden = true; $('#thread-panel').innerHTML = ''; const bd = $('#thread-backdrop'); if (bd) bd.remove(); }
+function closeThread() { if (document.body.classList.contains('thread-window')) return window.close(); S.thread = null; $('#thread-panel').hidden = true; $('#thread-panel').innerHTML = ''; }
 
 // ------------------------------------------------------------------ notes
 async function loadNotes() {
@@ -1284,7 +1289,7 @@ document.addEventListener('click', async (e) => {
       case 'open-thread-from-list': { const m = findMsg(id); return openThread(m.parent_id || m.id, m.id); }
       case 'open-source': { e.preventDefault(); closeModal(); const { message } = await api('GET', `/api/messages/${id}`); return goMessage(message); }
       case 'close-thread': return closeThread();
-      case 'thread-popup': localStorage.setItem('loft_thread_popup', threadPopup() ? '0' : '1'); { const b = $('.thread-pop'); applyThreadLayout(); if (b) { b.textContent = threadPopup() ? '⇥' : '⧉'; b.title = threadPopup() ? 'Dock to the side' : 'Open as a popup'; } } return;
+      case 'thread-popup': return popOutThread();
       case 'load-older': return loadOlder();
       case 'react': {
         $$('.emoji-pop').forEach((p) => p.remove());
