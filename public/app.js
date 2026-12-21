@@ -774,7 +774,8 @@ function msgMenu(btn, id) {
   $$('.emoji-pop, .msg-menu').forEach((p) => p.remove());
   const mine = m.user.id === S.me.id;
   const pop = document.createElement('div'); pop.className = 'msg-menu';
-  pop.innerHTML = `
+  const touch = matchMedia('(hover: none)').matches;
+  pop.innerHTML = `${touch ? `<div class="mm-react">${[...QUICK, '🎉', '❤️', '👀'].map((e) => `<button data-action="toggle-reaction" data-id="${m.id}" data-emoji="${e}">${e}</button>`).join('')}<button data-action="react" data-id="${m.id}">☺︎</button></div><hr>` : ''}
     <button data-action="open-thread" data-id="${m.parent_id || m.id}">↩︎ Reply in thread</button>
     ${m.parent_id ? '' : `<button data-action="quote" data-id="${m.id}">❝ Quote in reply</button>`}
     <button data-action="copy-link" data-id="${m.id}">🔗 Copy link</button>
@@ -785,6 +786,7 @@ function msgMenu(btn, id) {
     <button data-action="to-note" data-id="${m.id}">📝 Save to a note</button>
     ${mine ? `<hr><button data-action="edit" data-id="${m.id}">✎ Edit</button><button class="danger" data-action="delete" data-id="${m.id}">🗑 Delete</button>` : ''}`;
   document.body.appendChild(pop);
+  if (touch && innerWidth <= 720) { pop.classList.add('sheet'); btn.closest('.msg').classList.add('menu-open'); return; }
   const r = btn.getBoundingClientRect(); const pr = pop.getBoundingClientRect();
   let top = r.bottom + 4; if (top + pr.height > innerHeight - 8) top = r.top - pr.height - 4;
   pop.style.top = `${Math.max(8, top)}px`; pop.style.left = `${Math.max(8, r.right - pr.width)}px`;
@@ -900,7 +902,7 @@ document.addEventListener('pointerdown', (e) => {
   const up = () => { document.body.classList.remove('resizing'); document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); };
   document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
 });
-function closeThread() { if (document.body.classList.contains('thread-window')) return window.close(); S.thread = null; $('#thread-panel').hidden = true; $('#thread-panel').innerHTML = ''; }
+function closeThread() {  if (document.body.classList.contains('thread-window')) return window.close(); S.thread = null; $('#thread-panel').hidden = true; $('#thread-panel').innerHTML = ''; }
 
 // ------------------------------------------------------------------ notes
 async function loadNotes() {

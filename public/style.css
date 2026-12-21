@@ -1172,3 +1172,42 @@ html[data-theme="highcontrast"] .btn, html[data-theme="highcontrast"] .msg, html
 .theme-card .sw .m b + b { top: 22px; right: 26px; }
 .theme-card .sw .m u { position: absolute; left: 8px; bottom: 8px; width: 22px; height: 8px; border-radius: 4px; }
 .theme-card span.n { display: block; margin-top: 7px; font-size: 13px; font-weight: 600; }
+
+/* ---------- touch: gestures + comfortable targets ---------- */
+@media (hover: none) {
+  html { touch-action: manipulation; }                  /* no double-tap zoom, no 300ms tap delay */
+  .msg { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; touch-action: pan-y; }
+  .msg .body { -webkit-user-select: none; user-select: none; }
+  .sidebar, .thread-panel .messages, .modal { touch-action: pan-y; }
+  .msg-actions { display: none; }
+  .msg.tap-open .msg-actions { display: flex; }
+}
+.swipe-hint { position: absolute; right: 16px; top: 50%; width: 34px; height: 34px; margin-top: 0; border-radius: 50%; display: grid; place-items: center; font-size: 17px; color: var(--muted); background: var(--bg-hover); opacity: 0; transform: translate(14px, -50%) scale(.6); pointer-events: none; z-index: 0; }
+.swipe-hint.armed { background: var(--accent); color: #fff; }
+.msg { will-change: auto; }
+.app.dragging .sidebar { transition: none !important; box-shadow: 0 0 70px rgba(0, 0, 0, .55); }
+.app.dragging .side-backdrop { transition: none !important; }
+@media (pointer: coarse) {
+  .btn { min-height: 40px; }
+  .btn.sm { min-height: 34px; }
+  .icon-btn { width: 38px; height: 38px; font-size: 17px; }
+  .side-link, .topic-link { padding: 10px 10px; font-size: 15px; }
+  .msg-actions button { width: 40px; height: 38px; font-size: 17px; }
+  .msg-actions { padding: 4px; }
+  .reaction { padding: 5px 11px; font-size: 14.5px; }
+  .thread-link { padding: 6px 4px; }
+  .tab { padding-top: 12px; padding-bottom: 12px; }
+  .menu-btn { width: 40px; height: 40px; }
+  .composer-bar button { min-width: 38px; min-height: 38px; }
+  .tabbar a, .tabbar button { min-height: 50px; }
+}
+@media (max-width: 720px) {
+  .thread-panel:not([hidden]) { animation: panelIn .26s cubic-bezier(.2, .9, .2, 1); }
+  @keyframes panelIn { from { transform: translateX(100%); } }
+  .modal::before { content: ""; display: block; width: 38px; height: 5px; border-radius: 3px; background: var(--line); margin: -8px auto 2px; }
+  .msg-menu.sheet { position: fixed; left: 0 !important; right: 0; bottom: 0; top: auto !important; width: 100%; min-width: 0; max-height: 80dvh; overflow-y: auto; border-radius: 20px 20px 0 0; border: 0; padding: 10px 10px calc(14px + env(safe-area-inset-bottom)); animation: sheet .26s cubic-bezier(.2, .9, .2, 1); z-index: 60; box-shadow: 0 0 0 100vmax rgba(8, 8, 20, .45); }
+  .msg.menu-open .msg-actions { display: none; }
+  .msg-menu.sheet button { padding: 13px 12px; font-size: 16px; border-radius: 10px; }
+  .msg-menu.sheet .mm-react { display: flex; justify-content: space-around; padding: 4px 0 2px; }
+  .msg-menu.sheet .mm-react button { font-size: 26px; padding: 8px 10px; border-radius: 14px; }
+}
