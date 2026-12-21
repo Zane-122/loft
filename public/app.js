@@ -101,7 +101,7 @@ function showJoin() {
 }
 
 function renderMe() {
-  $('#me').innerHTML = `${avatar(S.me, 'sm')}<span style="flex:1;cursor:pointer" title="Change your name" data-action="rename-me">${esc(S.me.name)}</span><button class="icon-btn" title="Notifications" data-action="notify-open">🔔</button><button class="icon-btn" title="Sign out" data-action="logout">⎋</button>`;
+  $('#me').innerHTML = `${avatar(S.me, 'sm')}<span style="flex:1;cursor:pointer" title="Change your name" data-action="rename-me">${esc(S.me.name)}</span><button class="icon-btn" title="Theme" data-action="theme-open">🎨</button><button class="icon-btn" title="Notifications" data-action="notify-open">🔔</button><button class="icon-btn" title="Sign out" data-action="logout">⎋</button>`;
 }
 
 async function startApp() {
@@ -1106,6 +1106,18 @@ function openModal(html, { form = false, cls = '' } = {}) {
   for (const b of $$('[data-close]', root)) b.onclick = closeModal;
   return $('.modal', root);
 }
+function themeModal() {
+  const T = window.loftTheme, cur = T.get();
+  const sw = (c) => `<i class="s" style="background:${c[0]}"></i><div class="m" style="background:${c[1]}"><b style="background:${c[3]}"></b><b style="background:${c[3]}"></b><u style="background:${c[2]}"></u></div>`;
+  const card = (id) => {
+    const half = id === 'system';
+    const body = half ? `<div class="sw">${sw(T.themes.light)}<div style="width:1px;background:rgba(128,128,128,.4)"></div>${sw(T.themes.dark)}</div>` : `<div class="sw">${sw(T.themes[id])}</div>`;
+    return `<button type="button" class="theme-card ${id === cur ? 'on' : ''}" data-action="theme-pick" data-theme="${id}">${body}<span class="n">${esc(T.labels[id])}</span></button>`;
+  };
+  openModal(`<h3>🎨 Theme</h3><p class="muted" style="margin:0 0 6px;font-size:13px">Pick how Loft looks. It's saved on this device.</p>
+    <div class="theme-grid">${T.order.map(card).join('')}</div>
+    <div class="actions"><button type="button" class="btn primary" data-close>Done</button></div>`);
+}
 function clearAllModal() {
   const m = openModal(`<h3 style="color:#e5484d">Wipe all content</h3>
     <p style="line-height:1.5;margin:0 0 10px">This permanently deletes <b>every message, attachment, note, idea, calendar event and the idea map, for everyone</b>. Accounts, sign-in keys, AI connections and the topics themselves are kept. It cannot be undone.</p>
@@ -1301,6 +1313,8 @@ document.addEventListener('click', async (e) => {
       case 'open-new': return openThread(Number(el.dataset.root), Number(el.dataset.latest)).catch(fail);
       case 'new-read-all': return api('POST', '/api/new/read', {}).then(() => loadNew(true)).catch(fail);
       case 'rename-me': return renameModal();
+      case 'theme-open': return themeModal();
+      case 'theme-pick': { window.loftTheme.set(el.dataset.theme); $$('.theme-card').forEach((c) => c.classList.toggle('on', c.dataset.theme === el.dataset.theme)); return; }
       case 'clear-all-open': e.preventDefault(); return clearAllModal();
       case 'notify-enable': return notifyEnable();
       case 'ios-push-test': return iosPushTest();
