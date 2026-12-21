@@ -50,7 +50,18 @@ function createWindow() {
   win.on('focus', () => win.flashFrame(false));
 
   // Links to other sites open in the user's browser; the window only ever shows Loft.
-  win.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
+  // The one exception: a thread can be opened in its own window.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isAppUrl(url) && /#\/thread\/\d+$/.test(url)) {
+      return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 720, minWidth: 360, minHeight: 420, title: 'Loft thread', backgroundColor: '#ffffff', autoHideMenuBar: true,
+        webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true } } };
+    }
+    openExternal(url); return { action: 'deny' };
+  });
+  win.webContents.on('did-create-window', (child) => {
+    child.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
+    child.webContents.on('will-navigate', (e, url) => { if (!isAppUrl(url)) { e.preventDefault(); openExternal(url); } });
+  });
   win.webContents.on('will-navigate', (e, url) => { if (!isAppUrl(url)) { e.preventDefault(); openExternal(url); } });
   win.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
     if (isMainFrame && code !== -3 && !url.startsWith('file:')) loadSetup(`Couldn't reach ${new URL(url).host} (${desc}). Check your connection or the workspace address.`);

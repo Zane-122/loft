@@ -821,12 +821,11 @@ form.composer.drop .composer-box { outline: 2px dashed var(--accent); outline-of
 .new-root { margin-top: 4px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .new-more { margin-top: 4px; font-size: 12px; color: var(--accent-text); font-weight: 600; }
 
-/* Thread panel: draggable width, or a popup */
+/* Thread panel: draggable width, or its own window */
 .thread-resize { position: absolute; left: -3px; top: 0; bottom: 0; width: 7px; cursor: col-resize; z-index: 5; }
 .thread-resize:hover, body.resizing .thread-resize { background: var(--accent); opacity: .35; }
 body.resizing { user-select: none; cursor: col-resize; }
 .thread-tools { display: flex; gap: 2px; }
-.thread-panel.popup { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(760px, 92vw); height: min(82vh, 900px); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 24px 70px rgba(0,0,0,.35); z-index: 60; overflow: hidden; }
-.thread-panel.popup .thread-resize { display: none; }
-#thread-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 59; }
-@media (max-width: 720px) { .thread-resize, .thread-pop, #thread-backdrop { display: none !important; } .thread-panel.popup { position: fixed; inset: 0; left: 0; top: 0; transform: none; width: 100%; height: auto; border-radius: 0; border: 0; } }
+@media (max-width: 720px) { .thread-resize, .thread-pop { display: none !important; } }
+body.thread-window .sidebar, body.thread-window .main, body.thread-window #tabbar, body.thread-window .thread-resize, body.thread-window .thread-pop { display: none !important; }
+body.thread-window .thread-panel { position: fixed; inset: 0; width: 100% !important; max-width: none; border: 0; box-shadow: none; z-index: 1; }
