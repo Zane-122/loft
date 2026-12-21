@@ -1211,3 +1211,15 @@ html[data-theme="highcontrast"] .btn, html[data-theme="highcontrast"] .msg, html
   .msg-menu.sheet .mm-react { display: flex; justify-content: space-around; padding: 4px 0 2px; }
   .msg-menu.sheet .mm-react button { font-size: 26px; padding: 8px 10px; border-radius: 14px; }
 }
+
+/* ---------- phone fixes: calendar, keyboard, hold-to-react ---------- */
+@media (hover: none) {
+  .msg.tap-open { background: transparent; }
+  .cal-wrap, .cal-main, #cal-month, #cal-week, .cm-cell, .cw-col, .ev { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .ev { touch-action: pan-y; }
+  body.cal-dragging { overflow: hidden; }
+  .ev:active { filter: brightness(.95); }
+}
+@media (max-width: 720px) {
+  body.typing .tabbar { display: none; }
+}

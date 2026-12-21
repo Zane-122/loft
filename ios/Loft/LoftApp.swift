@@ -13,7 +13,7 @@ struct LoftApp: App {
             Group {
                 if let url = URL(string: server), !server.isEmpty {
                     WebScreen(server: url, onChangeServer: { server = "" })
-                        .ignoresSafeArea()
+                        .ignoresSafeArea(.container)   // but not the keyboard: the page shrinks above it, so nothing is left behind when it closes
                 } else {
                     SetupView(onConnect: { server = $0 })
                 }

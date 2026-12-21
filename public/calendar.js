@@ -100,7 +100,7 @@ function renderCalendar() {
       <button class="btn primary sm" data-c="new" title="New event (N)">＋ New event</button>
     </div>
     ${c.view === 'month' ? monthHtml(box) : weekHtml()}
-    <div class="cal-hint">Drag across ${c.view === 'month' ? 'days' : 'days or hours'} to add an event · drag an event to move it, or its edge to resize</div>`;
+    <div class="cal-hint">${matchMedia('(hover: none)').matches ? `Tap ${c.view === 'month' ? 'a day' : 'a time'} to add an event · tap an event to open it · press and hold an event to move it` : `Drag across ${c.view === 'month' ? 'days' : 'days or hours'} to add an event · drag an event to move it, or its edge to resize`}</div>`;
   $('#cal-side').hidden = c.view !== 'month';
   $('.cal-wrap').classList.toggle('week', c.view === 'week');
   if (c.view === 'week') {
@@ -470,11 +470,49 @@ function timeAt(x, y, lockDay) {
   return { day: col.dataset.tday, min: Math.max(0, Math.min(24 * 60, min)) };
 }
 
+// Touch: a tap adds an event (or opens one), scrolling just scrolls, and press-and-hold lifts an event to move it.
+let tp = null;
+const buzz = (k) => { if (window.haptic) window.haptic(k); };
+function touchDown(e) {
+  if (tp) clearTimeout(tp.timer);
+  const evEl = e.target.closest('[data-ev]');
+  tp = { x: e.clientX, y: e.clientY, t: Date.now(), evEl, armed: false, pid: e.pointerId };
+  if (!evEl) return;
+  tp.timer = setTimeout(() => {
+    const ev = findEvent(evEl.dataset.ev); if (!tp || !ev) return;
+    const c = calState(); const timed = !!evEl.closest('.cw-col');
+    const p = timed ? timeAt(tp.x, tp.y) : null; if (timed && !p) return;
+    tp.armed = true; buzz('medium');
+    // The calendar redraws while you drag, which replaces the touched element; pin the finger to the page so events keep coming.
+    try { document.documentElement.setPointerCapture(tp.pid); } catch {}
+    c.drag = { kind: 'move', timed, id: ev.id, ev, x0: tp.x, y0: tp.y, moved: false, day0: timed ? p.day : dayAt(tp.x, tp.y), min0: timed ? p.min : 0 };
+  }, 420);
+}
+function touchTap(t, e) {
+  const c = calState();
+  if (t.evEl) { const ev = findEvent(t.evEl.dataset.ev); if (ev) { buzz('light'); eventPop(ev, e.clientX, e.clientY); } return; }
+  if (e.target.closest('.cw-col')) {
+    const p = timeAt(e.clientX, e.clientY); if (!p) return;
+    const a = Math.floor(Math.min(p.min, 24 * 60 - CAL.SNAP) / 30) * 30, b = Math.min(24 * 60, a + 60);
+    c.drag = { kind: 'tsel', day: p.day, a, b, x0: e.clientX, y0: e.clientY, moved: false, finished: true };
+    renderCalendar(); buzz('light'); return quickCreate({ allDay: false, day: p.day, a, b }, e.clientX, e.clientY);
+  }
+  const d = dayAt(e.clientX, e.clientY); if (!d) return;
+  c.drag = { kind: 'select', a: d, b: d, x0: e.clientX, y0: e.clientY, moved: false, finished: true };
+  renderCalendar(); buzz('light'); quickCreate({ allDay: true, sDay: d, eDay: d }, e.clientX, e.clientY);
+}
+document.addEventListener('touchmove', (e) => { if (tp && tp.armed) e.preventDefault(); }, { passive: false });
+document.addEventListener('pointercancel', () => {
+  if (tp) { clearTimeout(tp.timer); tp = null; }
+  const c = S.cal; if (c && c.drag && !c.drag.finished && c.drag.kind === 'move') { c.drag = null; document.body.classList.remove('cal-dragging'); renderCalendar(); }
+});
+
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || S.route.tab !== 'calendar') return;
   const c = calState();
   if (c.pop && !e.target.closest('.cal-pop')) { closePop(); if (!e.target.closest('#cal-main')) return; }
   if (!e.target.closest('#cal-month, #cal-week') || e.target.closest('[data-c], .cm-more')) return;
+  if (e.pointerType === 'touch') return touchDown(e);
   const evEl = e.target.closest('[data-ev]');
   const inGrid = e.target.closest('.cw-col');
   if (evEl) {
@@ -497,6 +535,7 @@ document.addEventListener('pointerdown', (e) => {
 });
 
 document.addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'touch' && tp && !tp.armed) { if (Math.hypot(e.clientX - tp.x, e.clientY - tp.y) > 8) { clearTimeout(tp.timer); tp = null; } return; }
   const c = S.cal; const d = c && c.drag; if (!d || d.finished) return;
   if (!d.moved && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 4) return;
   d.moved = true;
@@ -527,6 +566,10 @@ document.addEventListener('pointermove', (e) => {
 });
 
 document.addEventListener('pointerup', (e) => {
+  if (e.pointerType === 'touch' && tp) {
+    const t = tp; tp = null; clearTimeout(t.timer);
+    if (!t.armed) { if (Math.hypot(e.clientX - t.x, e.clientY - t.y) < 10 && Date.now() - t.t < 500 && S.route.tab === 'calendar') touchTap(t, e); return; }
+  }
   const c = S.cal; const d = c && c.drag; if (!d || d.finished) return;
   // The highlighted selection stays while its popover is open, but this gesture is over. Without this,
   // clicking Save in the popover counted as a new drag, rebuilt the popover and lost the click.
