@@ -14,23 +14,32 @@ const AGENTS = {
 
 const dirs = () => {
   const h = os.homedir();
-  return [path.join(h, '.local', 'bin'), path.join(h, '.claude', 'local'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin',
-    path.join(h, '.npm-global', 'bin'), path.join(h, 'AppData', 'Roaming', 'npm'), path.join(h, '.bun', 'bin')];
+  const out = [path.join(h, '.local', 'bin'), path.join(h, '.claude', 'local'), path.join(h, '.codex', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin',
+    path.join(h, '.npm-global', 'bin'), path.join(h, 'AppData', 'Roaming', 'npm'), path.join(h, '.bun', 'bin'), path.join(h, '.volta', 'bin'),
+    path.join(h, '.yarn', 'bin'), path.join(h, '.local', 'share', 'pnpm'), path.join(h, 'Library', 'pnpm'), path.join(h, '.asdf', 'shims'), path.join(h, '.local', 'share', 'mise', 'shims'),
+    '/Applications/Codex.app/Contents/Resources', '/Applications/Codex.app/Contents/MacOS'];
+  // Node version managers install global CLIs under per-version folders.
+  for (const root of [path.join(h, '.nvm', 'versions', 'node'), path.join(h, '.local', 'share', 'fnm', 'node-versions'), path.join(h, 'Library', 'Application Support', 'fnm', 'node-versions')]) {
+    try { for (const v of fs.readdirSync(root)) out.push(path.join(root, v, 'bin'), path.join(root, v, 'installation', 'bin')); } catch {}
+  }
+  return out;
 };
 const cache = {};
-function findBin(id) {
-  const name = AGENTS[id].bin;
-  if (cache[id] && fs.existsSync(cache[id])) return Promise.resolve(cache[id]);
-  const exts = process.platform === 'win32' ? ['.exe', '.cmd'] : [''];
-  for (const d of dirs()) for (const e of exts) { const p = path.join(d, name + e); if (fs.existsSync(p)) return Promise.resolve((cache[id] = p)); }
-  if (process.platform === 'win32') return Promise.resolve(null);
-  // GUI apps get a short PATH; ask the user's login shell where it is.
-  return new Promise((resolve) => {
-    execFile(process.env.SHELL || '/bin/zsh', ['-ilc', `command -v ${name}`], { timeout: 8000 }, (err, out) => {
-      const p = String(out || '').trim().split('\n').pop();
-      resolve(!err && p && fs.existsSync(p) ? (cache[id] = p) : null);
-    });
+const shellFind = (name, flags) => new Promise((resolve) => {
+  execFile(process.env.SHELL || '/bin/zsh', [flags, `command -v ${name}`], { timeout: 15000 }, (err, out) => {
+    const p = String(out || '').trim().split('\n').pop();
+    resolve(!err && p && p.startsWith('/') && fs.existsSync(p) ? p : null);
   });
+});
+async function findBin(id) {
+  const name = AGENTS[id].bin;
+  if (cache[id] && fs.existsSync(cache[id])) return cache[id];
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd'] : [''];
+  for (const d of dirs()) for (const e of exts) { const p = path.join(d, name + e); if (fs.existsSync(p)) return (cache[id] = p); }
+  if (process.platform === 'win32') return null;
+  // GUI apps get a short PATH; ask the user's shell where it is (login+interactive first, then login only).
+  for (const flags of ['-ilc', '-lc']) { const p = await shellFind(name, flags); if (p) return (cache[id] = p); }
+  return null;
 }
 
 async function status() {
