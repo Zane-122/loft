@@ -42,6 +42,17 @@
     if (!g.kind && phone() && el.closest('#thread-panel') && !document.getElementById('thread-panel').hidden && !document.body.classList.contains('thread-window')) {
       g.panel = document.getElementById('thread-panel'); g.kind = 'thread-close';
     }
+    const chip = el.closest('.reaction[data-emoji]');
+    if (chip && chip.dataset.id && typeof whoReacted === 'function') {
+      g.chip = chip;
+      g.press = setTimeout(() => {
+        if (!g) return; g.pressed = true; g.kind = null; window.haptic('medium');
+        try { getSelection().removeAllRanges(); } catch {}
+        whoReacted(+chip.dataset.id, chip.dataset.emoji);
+        const bd = document.querySelector('.modal-backdrop'); if (bd) bd.classList.add('arming');
+      }, 380);
+      return;
+    }
     const msg = el.closest('.msg');
     if (msg && !msg.classList.contains('claude-typing') && !el.closest('.msg-actions, .edit-box, textarea, input')) {
       g.msg = msg;
@@ -60,6 +71,7 @@
     swallowClickUntil = Date.now() + 700;
     try { getSelection().removeAllRanges(); } catch {}
     msgMenu(g.msg, id);
+    const sheet = document.querySelector('.msg-menu.sheet'); if (sheet) sheet.classList.add('arming');
   }
 
   function move(e) {
@@ -117,7 +129,13 @@
     if (!g) return;
     const x = g; g = null;
     if (x.press) clearTimeout(x.press);
-    if (x.pressed) { e.preventDefault(); return; }
+    if (x.pressed) {
+      e.preventDefault();
+      swallowClickUntil = Date.now() + 700;
+      // the sheet ignores touches until the finger that opened it has left the screen
+      setTimeout(() => document.querySelectorAll('.msg-menu.arming, .modal-backdrop.arming').forEach((n) => n.classList.remove('arming')), 250);
+      return;
+    }
     const fast = Math.abs(x.dx) / Math.max(1, Date.now() - x.t) > 0.5;
 
     if (x.kind === 'sheet' && x.lock === 'y' && x.dy > 0) {
@@ -168,12 +186,12 @@
 
   // A press-and-hold or a swipe must not also count as a tap on whatever is under the finger afterwards.
   document.addEventListener('click', (e) => {
-    if (Date.now() < swallowClickUntil) { e.stopPropagation(); e.preventDefault(); }
+    if (Date.now() < swallowClickUntil) { e.stopImmediatePropagation(); e.preventDefault(); }
   }, true);
   // While the actions sheet is open, a tap outside only closes it (it must not also open whatever is underneath).
   document.addEventListener('click', (e) => {
     const sheet = document.querySelector('.msg-menu.sheet');
-    if (sheet && !sheet.contains(e.target)) {
+    if (sheet && Date.now() >= swallowClickUntil && !sheet.contains(e.target)) {
       e.stopPropagation(); e.preventDefault();
       sheet.remove(); document.querySelectorAll('.msg.menu-open').forEach((x) => x.classList.remove('menu-open'));
     }

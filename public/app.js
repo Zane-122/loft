@@ -768,6 +768,15 @@ function applySuggest(i) {
   const form = ta.closest('form.composer'); if (form) { renderPending(form); saveDraft(form); }
 }
 
+// Who reacted: press and hold a reaction chip on a phone (hover shows the same on a computer).
+function whoReacted(id, emoji) {
+  const m = findMsg(id); if (!m) return;
+  const rows = (emoji ? m.reactions.filter((r) => r.emoji === emoji) : m.reactions);
+  if (!rows.length) return;
+  openModal(`<h3>Reactions</h3>${rows.map((r) => `<div class="who-row"><span class="who-emoji">${r.emoji}</span><div><b>${r.users.length} ${r.users.length === 1 ? 'person' : 'people'}</b><div class="muted">${r.users.map((u) => esc(u)).join(', ')}</div></div></div>`).join('')}
+    <div class="actions"><button type="button" class="btn primary" data-close>Done</button></div>`);
+}
+
 // "⋯" menu on a message.
 function msgMenu(btn, id) {
   const m = findMsg(id); if (!m) return;
@@ -776,6 +785,7 @@ function msgMenu(btn, id) {
   const pop = document.createElement('div'); pop.className = 'msg-menu';
   const touch = matchMedia('(hover: none)').matches;
   pop.innerHTML = `${touch ? `<div class="mm-react">${[...QUICK, '🎉', '❤️', '👀'].map((e) => `<button data-action="toggle-reaction" data-id="${m.id}" data-emoji="${e}">${e}</button>`).join('')}<button data-action="react" data-id="${m.id}">☺︎</button></div><hr>` : ''}
+    ${touch && m.reactions.length ? `<button data-action="who-reacted" data-id="${m.id}">👥 Who reacted</button>` : ''}
     <button data-action="open-thread" data-id="${m.parent_id || m.id}">↩︎ Reply in thread</button>
     ${m.parent_id ? '' : `<button data-action="quote" data-id="${m.id}">❝ Quote in reply</button>`}
     <button data-action="copy-link" data-id="${m.id}">🔗 Copy link</button>
@@ -1316,6 +1326,7 @@ document.addEventListener('click', async (e) => {
       case 'new-read-all': return api('POST', '/api/new/read', {}).then(() => loadNew(true)).catch(fail);
       case 'rename-me': return renameModal();
       case 'theme-open': return themeModal();
+      case 'who-reacted': { $$('.msg-menu').forEach((p) => p.remove()); $$('.msg.menu-open').forEach((x) => x.classList.remove('menu-open')); return whoReacted(id); }
       case 'theme-pick': { window.loftTheme.set(el.dataset.theme); $$('.theme-card').forEach((c) => c.classList.toggle('on', c.dataset.theme === el.dataset.theme)); return; }
       case 'clear-all-open': e.preventDefault(); return clearAllModal();
       case 'notify-enable': return notifyEnable();
