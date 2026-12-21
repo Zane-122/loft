@@ -594,7 +594,8 @@ route('GET', '/api/new', ({ user }) => {
   const full = items.map((i) => ({ ...i, root: byId.get(i.root_id), latest: byId.get(i.latest_id) })).filter((i) => i.root && i.latest);
   return { items: full, count: full.length, mentions: full.filter((i) => i.mentioned).length };
 });
-// Owner-only: permanently delete every message (and its attachments) for everyone. Notes, ideas and the calendar stay.
+// Owner-only: permanently delete all content for everyone: messages, attachments, notes, ideas, calendar events and the idea map.
+// Kept: accounts (names, colours, sign-in keys, AI connections) and the topics themselves.
 route('POST', '/api/admin/clear-messages', ({ user, body, viaAi }) => {
   if (viaAi) fail(403, 'Only you can do this, not an AI');
   const owner = q('SELECT MIN(id) AS id FROM users').get().id;
@@ -603,6 +604,7 @@ route('POST', '/api/admin/clear-messages', ({ user, body, viaAi }) => {
   for (const f of q('SELECT * FROM files').all()) removeFile(f);
   const n = q('SELECT COUNT(*) c FROM messages').get().c;
   q('DELETE FROM messages').run();
+  for (const t of ['notes', 'ideas', 'idea_votes', 'cal_events', 'map_edges', 'map_scanned', 'map_nodes', 'map_meta']) q(`DELETE FROM ${t}`).run();
   q('DELETE FROM reads').run(); q('DELETE FROM thread_reads').run(); q('DELETE FROM new_state').run();
   broadcast('messages.cleared', {});
   return { ok: true, deleted: n };
