@@ -28,7 +28,13 @@ Until the secrets exist the workflow skips itself, so desktop release tags still
 
 GitHub Actions compiles the app for the simulator on every change under `ios/` (see `.github/workflows/ios.yml`).
 
+## Push notifications
+The app sends real push notifications (they arrive with the app closed) when someone mentions you, uses @everyone, or replies in a thread you are in. One-time setup:
+1. developer.apple.com → Certificates, Identifiers & Profiles → **Keys** → + → tick **Apple Push Notifications service (APNs)** → download the `.p8` (only once) and note its Key ID. This is a different key from the App Store Connect one.
+2. **Identifiers** → your app's Bundle ID → make sure **Push Notifications** is ticked (Xcode normally does this by itself on the next build).
+3. On the server (Railway → Variables) set `APNS_KEY_P8` (the whole contents of the `.p8`), `APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_BUNDLE_ID` (the same Bundle ID as `IOS_BUNDLE_ID`). Without them push stays off and nothing else changes.
+4. Tag a new version so TestFlight gets the build. Open the app, allow notifications, then tap the 🔔 and **Send a test**.
+
 ## Notes
-- Push notifications are not included: they need an Apple developer account and a push service.
 - `@claude` / `@chat` and the one-tap **Update with AI** button run your own Claude Code or Codex on a computer, so they
   stay in the desktop app. On the phone, ask your AI app to "Update the Loft idea map" instead.

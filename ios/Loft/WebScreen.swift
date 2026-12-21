@@ -29,6 +29,25 @@ struct WebScreen: View {
 final class WebModel: ObservableObject {
     @Published var failure: String?
     weak var webView: WKWebView?
+    private var observers: [NSObjectProtocol] = []
+    deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
+    /// Listens for the device token and for taps on notifications, and passes both to the page.
+    func startPush() {
+        guard observers.isEmpty else { return }
+        observers.append(NotificationCenter.default.addObserver(forName: .loftPushToken, object: nil, queue: .main) { [weak self] n in
+            if let t = n.object as? String { self?.sendToken(t) }
+        })
+        observers.append(NotificationCenter.default.addObserver(forName: .loftOpenHash, object: nil, queue: .main) { [weak self] n in
+            if let h = n.object as? String { self?.openHash(h) }
+        })
+    }
+    func sendToken(_ token: String) {
+        webView?.evaluateJavaScript("window.loftNativePush && window.loftNativePush(\"\(token)\", \"\(Push.environment)\")")
+    }
+    func openHash(_ hash: String) {
+        let safe = hash.filter { $0.isNumber || $0 == "#" || $0 == "/" || $0 == "m" }
+        webView?.evaluateJavaScript("(function(){ var h = \"\(safe)\"; if (location.hash === h) { location.hash = ''; } location.hash = h; })()")
+    }
     func reload() { failure = nil; if let w = webView { if w.url == nil, let u = initial { w.load(URLRequest(url: u)) } else { w.reload() } } }
     var initial: URL?
 }
@@ -58,6 +77,7 @@ struct WebView: UIViewRepresentable {
         if #available(iOS 15.0, *) { web.underPageBackgroundColor = bg }
         if #available(iOS 16.4, *) { web.isInspectable = true }
         model.webView = web; model.initial = server
+        model.startPush()
         web.load(URLRequest(url: server))
         return web
     }
@@ -72,7 +92,13 @@ struct WebView: UIViewRepresentable {
 
         // The page can ask to switch workspace (the sign-in screen offers it inside the app).
         func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
-            if (message.body as? String) == "change-server" { DispatchQueue.main.async { self.onChangeServer() } }
+            switch message.body as? String {
+            case "change-server": DispatchQueue.main.async { self.onChangeServer() }
+            case "enable-push":
+                Push.enable()
+                if let t = UserDefaults.standard.string(forKey: "loft.pushToken") { DispatchQueue.main.async { self.model.sendToken(t) } }
+            default: break
+            }
         }
 
         private func isOurs(_ url: URL?) -> Bool { url?.host == server.host && url?.port == server.port }
