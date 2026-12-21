@@ -100,11 +100,15 @@ function showJoin() {
   };
 }
 
+function renderMe() {
+  $('#me').innerHTML = `${avatar(S.me, 'sm')}<span style="flex:1;cursor:pointer" title="Change your name" data-action="rename-me">${esc(S.me.name)}</span><button class="icon-btn" title="Notifications" data-action="notify-open">🔔</button><button class="icon-btn" title="Sign out" data-action="logout">⎋</button>`;
+}
+
 async function startApp() {
   $('#app').hidden = false;
   const [{ topics }, users] = await Promise.all([api('GET', '/api/topics'), api('GET', '/api/users')]);
   S.topics = topics; S.users = users.users; S.online = new Set(users.online);
-  $('#me').innerHTML = `${avatar(S.me, 'sm')}<span style="flex:1">${esc(S.me.name)}</span><button class="icon-btn" title="Notifications" data-action="notify-open">🔔</button><button class="icon-btn" title="Sign out" data-action="logout">⎋</button>`;
+  renderMe();
   renderTeam();
   connectEvents();
   if (!localStorage.getItem('loft_notify_asked') && ((DESKTOP && DESKTOP.notify) || (window.Notification && Notification.permission === 'default'))) {
@@ -247,6 +251,13 @@ function handleEvent(ev) {
     case 'typing': if (ev.user_id !== S.me.id) showTyping(ev); break;
     case 'ai.connected': if (ev.user_id === S.me.id) { refreshAiStatus(); toast(`✦ ${ev.client.label} is connected to Loft`); } break;
     case 'user.joined': if (!S.users.some((u) => u.id === ev.user.id)) S.users.push(ev.user); renderTeam(); break;
+    case 'user.updated': {
+      const i = S.users.findIndex((u) => u.id === ev.user.id); if (i >= 0) S.users[i] = ev.user; else S.users.push(ev.user);
+      if (S.me && S.me.id === ev.user.id) S.me = ev.user;
+      renderTeam(); renderMe();
+      for (const m of [...(S.messages || []), ...(S.thread ? [S.thread.root, ...(S.thread.replies || [])] : [])]) if (m.user && m.user.id === ev.user.id) m.user = { ...m.user, ...ev.user };
+      if (S.messages) renderMessages(); break;
+    }
     case 'topic.changed': refreshTopics(); break;
     case 'message.created': {
       const m = ev.message;
@@ -978,6 +989,17 @@ function openModal(html, { form = false, cls = '' } = {}) {
   for (const b of $$('[data-close]', root)) b.onclick = closeModal;
   return $('.modal', root);
 }
+function renameModal() {
+  const m = openModal(`<h3>Change your name</h3>
+    <label>Name<input name="name" maxlength="32" required></label>
+    <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save</button></div>`, { form: true });
+  m.name.value = S.me.name; m.name.select();
+  m.onsubmit = async (e) => {
+    e.preventDefault();
+    try { const r = await api('PATCH', '/api/me', { name: m.name.value.trim() }); closeModal(); handleEvent({ type: 'user.updated', user: r.user }); toast(`You're now ${r.user.name}`); }
+    catch (err) { toast(err.message || 'Could not change name'); }
+  };
+}
 function closeModal() { $('#modal-root').innerHTML = ''; }
 
 function topicModal(t = null) {
@@ -1150,6 +1172,7 @@ document.addEventListener('click', async (e) => {
       case 'reveal-key': $('#secret').textContent = S.token; return;
       case 'copy': await navigator.clipboard.writeText(el.dataset.text); return toast('Copied');
       case 'notify-open': return notifyModal();
+      case 'rename-me': return renameModal();
       case 'notify-enable': return notifyEnable();
       case 'notify-test': return notifyTest();
       case 'logout': if (confirm('Sign out? Copy your sign-in key first (Connect AI) if you want to sign back in as the same person.')) { localStorage.removeItem('loft_token'); location.reload(); } return;
