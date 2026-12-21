@@ -258,6 +258,7 @@ function handleEvent(ev) {
     case 'typing': if (ev.user_id !== S.me.id) showTyping(ev); break;
     case 'ai.connected': if (ev.user_id === S.me.id) { refreshAiStatus(); toast(`✦ ${ev.client.label} is connected to Loft`); } break;
     case 'user.joined': if (!S.users.some((u) => u.id === ev.user.id)) S.users.push(ev.user); renderTeam(); break;
+    case 'messages.cleared': S.messages = []; closeThread(); refreshTopics(); refreshNewCount(); reloadView(); toast('All messages were cleared'); break;
     case 'user.updated': {
       const i = S.users.findIndex((u) => u.id === ev.user.id); if (i >= 0) S.users[i] = ev.user; else S.users.push(ev.user);
       if (S.me && S.me.id === ev.user.id) S.me = ev.user;
@@ -1093,9 +1094,18 @@ function openModal(html, { form = false, cls = '' } = {}) {
   for (const b of $$('[data-close]', root)) b.onclick = closeModal;
   return $('.modal', root);
 }
+function clearAllModal() {
+  const m = openModal(`<h3 style="color:#e5484d">Clear all messages</h3>
+    <p style="line-height:1.5;margin:0 0 10px">This permanently deletes <b>every message, thread, reaction, pin and attachment for everyone</b> in every topic. Notes, ideas and the calendar stay. It cannot be undone.</p>
+    <label>Type <b>DELETE</b> to confirm<input name="c" autocomplete="off"></label>
+    <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" style="background:#e5484d" disabled>Delete everything</button></div>`, { form: true });
+  const go = $('button.primary', m); m.c.oninput = () => { go.disabled = m.c.value.trim() !== 'DELETE'; };
+  m.onsubmit = async (e) => { e.preventDefault(); if (m.c.value.trim() !== 'DELETE') return; try { const r = await api('POST', '/api/admin/clear-messages', { confirm: 'DELETE ALL MESSAGES' }); closeModal(); toast(`Deleted ${r.deleted} messages`); } catch (err) { toast(err.message); } };
+}
 function renameModal() {
   const m = openModal(`<h3>Change your name</h3>
     <label>Name<input name="name" maxlength="32" required></label>
+    ${S.users[0] && S.users.reduce((a, u) => Math.min(a, u.id), Infinity) === S.me.id ? '<p class="muted" style="margin:14px 0 0;font-size:12.5px">Workspace owner: <a href="#" data-action="clear-all-open" style="color:#e5484d">Clear all messages…</a></p>' : ''}
     <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save</button></div>`, { form: true });
   m.name.value = S.me.name; m.name.select();
   m.onsubmit = async (e) => {
@@ -1279,6 +1289,7 @@ document.addEventListener('click', async (e) => {
       case 'open-new': return openThread(Number(el.dataset.root), Number(el.dataset.latest)).catch(fail);
       case 'new-read-all': return api('POST', '/api/new/read', {}).then(() => loadNew(true)).catch(fail);
       case 'rename-me': return renameModal();
+      case 'clear-all-open': e.preventDefault(); return clearAllModal();
       case 'notify-enable': return notifyEnable();
       case 'notify-test': return notifyTest();
       case 'logout': if (confirm('Sign out? Copy your sign-in key first (Connect AI) if you want to sign back in as the same person.')) { localStorage.removeItem('loft_token'); location.reload(); } return;
