@@ -27,7 +27,7 @@ const dirs = () => {
 const cache = {};
 // npm installs command shims as .cmd files on Windows. Node cannot spawn or
 // execFile those directly, and a shell would interpret message text as commands.
-// Run the JavaScript entry point with Electron's bundled Node instead.
+// Run the target directly so Loft can keep its console window hidden.
 function executable(bin) {
   if (process.platform !== 'win32' || !/\.cmd$/i.test(bin)) return { file: bin, prefix: [], env: {} };
   const shim = fs.readFileSync(bin, 'utf8');
@@ -35,12 +35,28 @@ function executable(bin) {
   if (!match) throw new Error(`Unsupported Windows command launcher: ${bin}`);
   const script = path.resolve(path.dirname(bin), match[1].replace(/\\/g, path.sep));
   if (!fs.existsSync(script)) throw new Error(`Command launcher target was not found: ${script}`);
+  // Codex's JavaScript launcher starts codex.exe as a second process without
+  // windowsHide. Starting the packaged executable ourselves keeps it hidden.
+  if (/[\\/]@openai[\\/]codex[\\/]bin[\\/]codex\.js$/i.test(script)) {
+    const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+    const target = arch === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc';
+    const root = path.dirname(path.dirname(script));
+    let vendor;
+    try {
+      vendor = path.join(path.dirname(require.resolve(`@openai/codex-win32-${arch}/package.json`, { paths: [root] })), 'vendor');
+    } catch {
+      vendor = path.join(root, 'vendor');
+    }
+    const file = path.join(vendor, target, 'bin', 'codex.exe');
+    if (!fs.existsSync(file)) throw new Error(`Codex executable was not found: ${file}`);
+    return { file, prefix: [], env: { CODEX_MANAGED_PACKAGE_ROOT: root } };
+  }
   return { file: process.execPath, prefix: [script], env: { ELECTRON_RUN_AS_NODE: '1' } };
 }
 function start(bin, args, options = {}) {
   const command = executable(bin);
   return spawn(command.file, [...command.prefix, ...args], {
-    ...options, env: { ...process.env, ...command.env, ...options.env },
+    ...options, windowsHide: true, env: { ...process.env, ...command.env, ...options.env },
   });
 }
 const shellFind = (name, flags) => new Promise((resolve) => {
@@ -69,7 +85,7 @@ async function status() {
     if (bin) {
       try {
         const cmd = executable(bin);
-        version = await new Promise((r) => execFile(cmd.file, [...cmd.prefix, '--version'], { env: { ...process.env, ...cmd.env }, timeout: 8000 }, (e, o) => r(e ? '' : String(o).trim().split('\n')[0])));
+        version = await new Promise((r) => execFile(cmd.file, [...cmd.prefix, '--version'], { env: { ...process.env, ...cmd.env }, timeout: 8000, windowsHide: true }, (e, o) => r(e ? '' : String(o).trim().split('\n')[0])));
       } catch { /* installed but its launcher cannot be used */ }
     }
     out[id] = version ? { found: true, version } : { found: false };
@@ -115,7 +131,7 @@ function ask({ agent, server, token, text, topic, messageId, parentId, author, t
         '-o', outFile, `${sys(A.label, author)}\n\n${prompt}`];
     }
     let child;
-    try { child = start(bin, args, { env: { LOFT_TOKEN: token }, stdio: ['ignore', 'pipe', 'pipe'], cwd: os.tmpdir(), windowsHide: true }); }
+    try { child = start(bin, args, { env: { LOFT_TOKEN: token }, stdio: ['ignore', 'pipe', 'pipe'], cwd: os.tmpdir() }); }
     catch (e) { return resolve({ ok: false, error: `Couldn’t start ${A.label} (${e.message}).` }); }
     running.add(child);
     let out = ''; let err = '';
@@ -149,7 +165,7 @@ function decide({ agent, author, context, text }) {
     if (agent === 'claude') args = ['-p', prompt, '--model', 'haiku', '--tools', '', '--no-session-persistence', '--output-format', 'text'];
     else { outFile = path.join(os.tmpdir(), `loft-decide-${process.pid}-${Date.now()}.txt`); args = ['exec', '--ignore-user-config', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral', '-o', outFile, prompt]; }
     let child;
-    try { child = start(bin, args, { stdio: ['ignore', 'pipe', 'ignore'], cwd: os.tmpdir(), windowsHide: true }); }
+    try { child = start(bin, args, { stdio: ['ignore', 'pipe', 'ignore'], cwd: os.tmpdir() }); }
     catch { return resolve({ ok: false }); }
     let out = ''; child.stdout.on('data', (d) => { out += d; });
     const timer = setTimeout(() => child.kill(), 45_000);
