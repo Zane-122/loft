@@ -488,8 +488,11 @@ function renderHeader() {
 
 // ------------------------------------------------------------------ messages
 const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+const attExt = (f) => ((f.filename || '').match(/\.([A-Za-z0-9]{1,5})$/) || [, 'FILE'])[1].toUpperCase();
+const isImage = (f) => /^image\/(png|jpeg|gif|webp)$/.test(f.mime || '');
+const attIcon = (f) => isImage(f) ? `<img class="att-thumb" src="${esc(f.url)}" alt="" loading="lazy">` : `<span class="att-icon ${f.mime && f.mime !== 'application/pdf' ? 'other' : ''}">${esc(attExt(f))}</span>`;
 const attachmentsHtml = (list) => list && list.length ? `<div class="atts">${list.map((f) => `
-  <div class="att"><a class="att-main" href="${esc(f.url)}" target="_blank" rel="noopener" title="Open ${esc(f.filename)}"><span class="att-icon">PDF</span><span class="att-text"><b>${esc(f.filename)}</b><small>${f.pages ? `${f.pages} page${f.pages === 1 ? '' : 's'} · ` : ''}${fmtSize(f.size)}${f.via_ai ? ' · ✦ made by AI' : ''}</small></span></a><a class="att-dl" href="${esc(f.url)}?download=1" title="Download">⬇</a></div>`).join('')}</div>` : '';
+  <div class="att"><a class="att-main" href="${esc(f.url)}" target="_blank" rel="noopener" title="Open ${esc(f.filename)}">${attIcon(f)}<span class="att-text"><b>${esc(f.filename)}</b><small>${f.pages ? `${f.pages} page${f.pages === 1 ? '' : 's'} · ` : ''}${fmtSize(f.size)}${f.via_ai ? ' · ✦ made by AI' : ''}</small></span></a><a class="att-dl" href="${esc(f.url)}?download=1" title="Download">⬇</a></div>`).join('')}</div>` : '';
 const QUICK = ['👍', '✅', '😂'];
 function messageHtml(m, { compact = false, ctx = 'main', showTopic = false, unreadMark = false } = {}) {
   const mine = m.user.id === S.me.id;
@@ -543,7 +546,7 @@ const composerHtml = (kind, placeholder) => `
         <button class="cbtn" type="button" data-action="fmt" data-f="list" title="Bulleted list">•≡</button>
         <span class="csep"></span>
         <button class="cbtn" type="button" data-action="fmt" data-f="mention" title="Mention someone">@</button>
-        <button class="cbtn attach-btn" type="button" data-action="attach-pdf" title="Attach a PDF (or paste / drop one)">📎</button><input type="file" accept="application/pdf,.pdf" multiple hidden data-attach>
+        <button class="cbtn attach-btn" type="button" data-action="attach-pdf" title="Attach files (or paste / drop them)">📎</button><input type="file" multiple hidden data-attach>
         <button class="cbtn urgent-toggle" type="button" data-action="toggle-urgent" aria-pressed="false" title="Mark urgent: it gets a red marker so it stands out">🚨</button>
         <span class="spacer"></span>
         <span class="enter-hint"><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line</span>
@@ -641,22 +644,21 @@ const markRead = debounce(async () => {
   api('POST', `/api/topics/${t.id}/read`, { last_id: last }).catch(() => {});
 }, 300);
 
-// Pending PDF uploads per composer, attached when the message is sent.
+// Pending file uploads per composer, attached when the message is sent.
 const pendingFiles = new WeakMap();
 const canSend = (form) => !!$('textarea', form).value.trim() || (pendingFiles.get(form) || []).some((f) => f.id);
 function renderPending(form) {
   const list = pendingFiles.get(form) || [];
-  $('.pending-atts', form).innerHTML = list.map((f, i) => `<span class="pending-att ${f.id ? '' : 'uploading'}">📄 ${esc(f.name)}${f.id ? '' : ' · uploading…'}<button type="button" data-action="unattach" data-i="${i}" title="Remove">✕</button></span>`).join('');
+  $('.pending-atts', form).innerHTML = list.map((f, i) => `<span class="pending-att ${f.id ? '' : 'uploading'}">📎 ${esc(f.name)}${f.id ? '' : ' · uploading…'}<button type="button" data-action="unattach" data-i="${i}" title="Remove">✕</button></span>`).join('');
   $('.send-btn', form).disabled = !canSend(form) || list.some((f) => !f.id);
 }
-async function uploadPdfs(form, files) {
+async function uploadFiles(form, files) {
   const list = pendingFiles.get(form) || []; pendingFiles.set(form, list);
   for (const file of files) {
-    if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') { toast(`${file.name} is not a PDF`); continue; }
     if (file.size > 25 * 1048576) { toast(`${file.name} is over 25 MB`); continue; }
     const entry = { name: file.name, id: null }; list.push(entry); renderPending(form);
     try {
-      const res = await fetch(`/api/files?name=${encodeURIComponent(file.name)}`, { method: 'POST', headers: { Authorization: `Bearer ${S.token}`, 'Content-Type': 'application/pdf' }, body: file });
+      const res = await fetch(`/api/files?name=${encodeURIComponent(file.name)}`, { method: 'POST', headers: { Authorization: `Bearer ${S.token}`, 'Content-Type': file.type || 'application/octet-stream' }, body: file });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `Upload failed (${res.status})`);
       entry.id = data.file.id;
@@ -1352,7 +1354,7 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', async (e) => {
   const t = e.target;
-  if (t.matches('input[data-attach]')) { const files = [...t.files]; t.value = ''; uploadPdfs(t.closest('form'), files); return; }
+  if (t.matches('input[data-attach]')) { const files = [...t.files]; t.value = ''; uploadFiles(t.closest('form'), files); return; }
   if (t.matches('[data-note-topic]') && S.note) {
     try { const { note } = await api('PATCH', `/api/notes/${S.note.id}`, { topic: t.value || null }); S.note.version = note.version; S.note.topic_id = note.topic_id; toast(t.value ? `Moved to #${note.topic_name}` : 'Removed from topic'); }
     catch (err) { fail(err); }
@@ -1364,11 +1366,11 @@ document.addEventListener('change', async (e) => {
 });
 document.addEventListener('dragover', (e) => { const f = e.target.closest && e.target.closest('form.composer'); if (f && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); f.classList.add('drop'); } });
 document.addEventListener('dragleave', (e) => { const f = e.target.closest && e.target.closest('form.composer'); if (f) f.classList.remove('drop'); });
-document.addEventListener('drop', (e) => { const f = e.target.closest && e.target.closest('form.composer'); if (!f) return; e.preventDefault(); f.classList.remove('drop'); uploadPdfs(f, [...e.dataTransfer.files]); });
+document.addEventListener('drop', (e) => { const f = e.target.closest && e.target.closest('form.composer'); if (!f) return; e.preventDefault(); f.classList.remove('drop'); uploadFiles(f, [...e.dataTransfer.files]); });
 document.addEventListener('paste', (e) => {
   const f = e.target.closest && e.target.closest('form.composer'); if (!f) return;
-  const files = [...(e.clipboardData?.files || [])].filter((x) => x.type === 'application/pdf' || /\.pdf$/i.test(x.name));
-  if (files.length) { e.preventDefault(); uploadPdfs(f, files); }
+  const files = [...(e.clipboardData?.files || [])];
+  if (files.length) { e.preventDefault(); uploadFiles(f, files); }
 });
 document.addEventListener('submit', (e) => {
   const f = e.target.closest('form.composer'); if (!f) return;

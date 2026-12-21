@@ -158,6 +158,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS ai_clients (
   last_seen INTEGER NOT NULL,
   UNIQUE (user_id, name, via_bridge)
 );`);
+if (!hasColumn('files', 'mime')) db.exec('ALTER TABLE files ADD COLUMN mime TEXT'); // null = an old PDF upload
 if (!hasColumn('files', 'text')) db.exec('ALTER TABLE files ADD COLUMN text TEXT'); // cached page texts (JSON array)
 
 const now = () => Date.now();
@@ -1008,14 +1009,32 @@ route('DELETE', '/api/calendar/:id', ({ params }) => {
 // Upload first (raw body, base64, generated from Markdown, or a one-time upload link), then
 // post a message with attachment_ids. Unattached uploads are removed after a day.
 const FILE_MAX = 25 * 1024 * 1024;
-const fileOut = (f) => ({ id: f.id, filename: f.filename, size: f.size, pages: f.pages, url: `/files/${f.key}/${encodeURIComponent(f.filename)}`, via_ai: !!f.via_ai, message_id: f.message_id });
+const isPdf = (f) => !f.mime || f.mime === 'application/pdf';
+const filePath = (f) => path.join(FILES_DIR, `${f.key}.${isPdf(f) ? 'pdf' : 'bin'}`);
+// Types a browser may show inline. Everything else is always a download, so an uploaded .html or .svg can never run on our origin.
+const INLINE = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', ogg: 'audio/ogg', txt: 'text/plain; charset=utf-8' };
+const fileOut = (f) => ({ id: f.id, filename: f.filename, size: f.size, mime: f.mime || 'application/pdf', pages: f.pages, url: `/files/${f.key}/${encodeURIComponent(f.filename)}`, via_ai: !!f.via_ai, message_id: f.message_id });
 const pdfName = (n) => {
   const base = String(n || 'document').replace(/:/g, ' -').replace(/[\\/\0-\x1f"<>|*?]/g, '_').replace(/\.pdf$/i, '').trim().slice(0, 100) || 'document';
   return `${base}.pdf`;
 };
 function removeFile(f) {
   q('DELETE FROM files WHERE id = ?').run(f.id);
-  fs.rm(path.join(FILES_DIR, `${f.key}.pdf`), { force: true }, () => {});
+  fs.rm(filePath(f), { force: true }, () => {});
+}
+// Any file a person attaches. PDFs keep their page count and AI reading; everything else is stored as is.
+function storeAnyFile(buf, filename, user, viaAi) {
+  if (!buf || !buf.length) fail(400, 'The file is empty');
+  if (buf.length > FILE_MAX) fail(413, 'That file is too large (max 25 MB)');
+  const name = String(filename || 'file').replace(/:/g, ' -').replace(/[\\/\0-\x1f"<>|*?]/g, '_').trim().slice(0, 140) || 'file';
+  const ext = (name.match(/\.([A-Za-z0-9]{1,8})$/) || [])[1]?.toLowerCase() || '';
+  if (ext === 'pdf' && buf.subarray(0, 1024).indexOf('%PDF-') !== -1) return storePdf(buf, name, user, viaAi);
+  const mime = ext !== 'pdf' && INLINE[ext] ? INLINE[ext] : 'application/octet-stream';
+  const key = crypto.randomBytes(18).toString('base64url');
+  fs.writeFileSync(path.join(FILES_DIR, `${key}.bin`), buf);
+  const id = q('INSERT INTO files (key, filename, size, mime, created_by, via_ai, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(key, name, buf.length, mime, user.id, viaAi ? 1 : 0, now()).lastInsertRowid;
+  return fileOut(q('SELECT * FROM files WHERE id = ?').get(id));
 }
 function storePdf(buf, filename, user, viaAi, pages = null) {
   if (!buf || !buf.length) fail(400, 'The file is empty');
@@ -1035,7 +1054,7 @@ setInterval(() => {
   for (const f of q('SELECT id, key FROM files WHERE message_id IS NULL AND created_at < ?').all(t - 86_400_000)) removeFile(f);
 }, 3_600_000).unref();
 
-route('POST', '/api/files', async ({ req, query, user, viaAi }) => ({ file: storePdf(await readRaw(req, FILE_MAX), query.get('name'), user, viaAi) }), { raw: true });
+route('POST', '/api/files', async ({ req, query, user, viaAi }) => { const buf = await readRaw(req, FILE_MAX); return { file: viaAi ? storePdf(buf, query.get('name'), user, viaAi) : storeAnyFile(buf, query.get('name'), user, viaAi) }; }, { raw: true });
 route('POST', '/api/files/base64', ({ body, user, viaAi }) => {
   const data = String(body.data || '').replace(/^data:[^,]*,/, '').replace(/\s+/g, '');
   if (!data) fail(400, 'data (base64) is required');
@@ -1074,7 +1093,7 @@ async function pdfPages(f) {
   if (!extracting.has(f.id)) {
     extracting.set(f.id, (async () => {
       const { getDocumentProxy, extractText } = await import('unpdf');
-      const data = new Uint8Array(fs.readFileSync(path.join(FILES_DIR, `${f.key}.pdf`)));
+      const data = new Uint8Array(fs.readFileSync(filePath(f)));
       let pdf;
       try { pdf = await getDocumentProxy(data); }
       catch (e) { fail(422, /password/i.test(e.message) ? 'This PDF is password-protected, so it can\'t be read' : `This PDF couldn't be read (${e.message})`); }
@@ -1090,6 +1109,7 @@ route('GET', '/api/files/:ref/text', async ({ params, query }) => {
   const ref = params.ref;
   const f = /^\d+$/.test(ref) ? q('SELECT * FROM files WHERE id = ?').get(Number(ref)) : q('SELECT * FROM files WHERE key = ?').get(ref);
   if (!f) fail(404, 'File not found');
+  if (!isPdf(f)) fail(400, `${f.filename} is not a PDF, so it can't be read as text (it is a ${f.mime} file)`);
   const pages = await pdfPages(f);
   const total = pages.length;
   let from = 1, to = total;
@@ -1106,7 +1126,7 @@ route('GET', '/api/files/:ref/text', async ({ params, query }) => {
   const scanned = textChars < 30 * Math.max(1, total);
   const msg = f.message_id ? q('SELECT m.id, m.topic_id, t.name AS topic_name, u.name AS user_name FROM messages m JOIN topics t ON t.id = m.topic_id JOIN users u ON u.id = m.user_id WHERE m.id = ?').get(f.message_id) : null;
   const res = { file: fileOut({ ...f, pages: total }), total_pages: total, pages: out, next_page: out.length && out[out.length - 1].page < to ? out[out.length - 1].page + 1 : null, scanned, message: msg };
-  if (scanned && query.get('include_pdf') === '1' && f.size <= 10 * 1048576) res.pdf_base64 = fs.readFileSync(path.join(FILES_DIR, `${f.key}.pdf`)).toString('base64');
+  if (scanned && query.get('include_pdf') === '1' && f.size <= 10 * 1048576) res.pdf_base64 = fs.readFileSync(filePath(f)).toString('base64');
   return res;
 });
 route('DELETE', '/api/files/:id', ({ params, user }) => {
@@ -1205,12 +1225,14 @@ const server = http.createServer(async (req, res) => {
     const fm = url.pathname.match(/^\/files\/([A-Za-z0-9_-]{20,})\/[^/]+$/);
     if (fm && req.method === 'GET') {
       const f = q('SELECT * FROM files WHERE key = ?').get(fm[1]);
-      const fp = f && path.join(FILES_DIR, `${f.key}.pdf`);
+      const fp = f && filePath(f);
       if (!f || !fs.existsSync(fp)) return send(res, 404, { error: 'File not found' });
-      res.removeHeader('Content-Security-Policy'); // the browser's PDF viewer needs plugins
+      const mime = f.mime || 'application/pdf', inline = mime !== 'application/octet-stream' && !url.searchParams.has('download');
+      if (mime === 'application/pdf') res.removeHeader('Content-Security-Policy'); // the browser's PDF viewer needs plugins
+      else res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.writeHead(200, {
-        'Content-Type': 'application/pdf', 'Content-Length': f.size, 'X-Content-Type-Options': 'nosniff',
-        'Content-Disposition': `${url.searchParams.has('download') ? 'attachment' : 'inline'}; filename="${f.filename.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(f.filename)}`,
+        'Content-Type': mime, 'Content-Length': f.size, 'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${f.filename.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(f.filename)}`,
         'Cache-Control': 'private, max-age=86400',
       });
       return fs.createReadStream(fp).pipe(res);

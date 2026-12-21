@@ -829,3 +829,7 @@ body.resizing { user-select: none; cursor: col-resize; }
 @media (max-width: 720px) { .thread-resize, .thread-pop { display: none !important; } }
 body.thread-window .sidebar, body.thread-window .main, body.thread-window #tabbar, body.thread-window .thread-resize, body.thread-window .thread-pop { display: none !important; }
 body.thread-window .thread-panel { position: fixed; inset: 0; width: 100% !important; max-width: none; border: 0; box-shadow: none; z-index: 1; }
+
+/* Attachments: any file type */
+.att-icon.other { background: #6e6e78; }
+.att-thumb { flex: none; width: 56px; height: 56px; object-fit: cover; border-radius: 6px; background: var(--bg-soft); }
