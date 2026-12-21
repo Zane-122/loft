@@ -68,7 +68,8 @@ struct WebView: UIViewRepresentable {
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
-        web.allowsBackForwardNavigationGestures = true
+        web.allowsBackForwardNavigationGestures = false   // the left edge opens the menu drawer instead
+        web.scrollView.keyboardDismissMode = .interactive   // drag the page down to hide the keyboard
         web.scrollView.contentInsetAdjustmentBehavior = .never   // the page handles safe areas itself
         web.scrollView.bounces = false
         web.isOpaque = false
@@ -94,6 +95,8 @@ struct WebView: UIViewRepresentable {
         func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
             switch message.body as? String {
             case "change-server": DispatchQueue.main.async { self.onChangeServer() }
+            case "haptic-light": UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            case "haptic-medium": UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             case "enable-push":
                 Push.enable()
                 if let t = UserDefaults.standard.string(forKey: "loft.pushToken") { DispatchQueue.main.async { self.model.sendToken(t) } }
