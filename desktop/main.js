@@ -1,5 +1,5 @@
 // Loft desktop: a thin, secure Electron shell around your team's hosted Loft workspace.
-const { app, BrowserWindow, Menu, shell, ipcMain, session, dialog, Notification } = require('electron');
+const { app, BrowserWindow, Menu, Tray, nativeImage, shell, ipcMain, session, dialog, Notification } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { setupUpdates, checkNow } = require('./updater');
@@ -11,6 +11,8 @@ const writeConfig = (c) => { fs.mkdirSync(path.dirname(CONFIG()), { recursive: t
 const isMac = process.platform === 'darwin';
 
 let win = null;
+let tray = null;
+let quitting = false;
 
 if (!app.requestSingleInstanceLock()) app.quit();
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
@@ -37,10 +39,14 @@ function createWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true,
+      backgroundThrottling: false,
     },
   });
   win.once('ready-to-show', () => win.show());
-  win.on('close', () => { const c = readConfig(); c.bounds = win.getBounds(); writeConfig(c); });
+  win.on('close', (e) => {
+    const c = readConfig(); c.bounds = win.getBounds(); writeConfig(c);
+    if (process.platform === 'win32' && !quitting && c.server) { e.preventDefault(); win.hide(); }
+  });
   win.on('focus', () => win.flashFrame(false));
 
   // Links to other sites open in the user's browser; the window only ever shows Loft.
@@ -50,6 +56,23 @@ function createWindow() {
     if (isMainFrame && code !== -3 && !url.startsWith('file:')) loadSetup(`Couldn't reach ${new URL(url).host} (${desc}). Check your connection or the workspace address.`);
   });
   loadApp();
+}
+function showWindow() {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show(); win.focus();
+}
+function createTray() {
+  if (process.platform !== 'win32') return;
+  const icon = nativeImage.createFromPath(path.join(__dirname, 'build', 'icon.png')).resize({ width: 16, height: 16 });
+  tray = new Tray(icon);
+  tray.setToolTip('Loft');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open Loft', click: showWindow },
+    { type: 'separator' },
+    { label: 'Quit Loft', click: () => { quitting = true; app.quit(); } },
+  ]));
+  tray.on('double-click', showWindow);
 }
 
 // ------------------------------------------------------------------ IPC from the page
@@ -107,7 +130,7 @@ ipcMain.handle('agent-decide', async (e, req) => {
   const str = (v, n) => String(v || '').slice(0, n);
   return claude.decide({ agent: req.agent, author: str(req.author, 40), context: str(req.context, 6000), text: str(req.text, 4000) });
 });
-app.on('before-quit', () => claude.stopAll());
+app.on('before-quit', () => { quitting = true; claude.stopAll(); });
 ipcMain.on('badge', (_e, n) => { const count = Math.max(0, Number(n) || 0); app.setBadgeCount(count); });
 ipcMain.on('focus', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
 ipcMain.on('attention', () => { if (win && !win.isFocused()) { win.flashFrame(true); if (isMac) app.dock.bounce('informational'); } });
@@ -157,6 +180,7 @@ app.whenReady().then(() => {
     cb(['notifications', 'clipboard-sanitized-write'].includes(permission) && isAppUrl(details.requestingUrl || wc.getURL()));
   });
   if (process.platform === 'win32') app.setAppUserModelId('app.loft.desktop');
+  createTray();
   buildMenu();
   createWindow();
   setupUpdates(() => win);

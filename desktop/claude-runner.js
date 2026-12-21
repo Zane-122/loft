@@ -25,6 +25,24 @@ const dirs = () => {
   return out;
 };
 const cache = {};
+// npm installs command shims as .cmd files on Windows. Node cannot spawn or
+// execFile those directly, and a shell would interpret message text as commands.
+// Run the JavaScript entry point with Electron's bundled Node instead.
+function executable(bin) {
+  if (process.platform !== 'win32' || !/\.cmd$/i.test(bin)) return { file: bin, prefix: [], env: {} };
+  const shim = fs.readFileSync(bin, 'utf8');
+  const match = shim.match(/"%dp0%\\([^"\r\n]+\.js)"/i);
+  if (!match) throw new Error(`Unsupported Windows command launcher: ${bin}`);
+  const script = path.resolve(path.dirname(bin), match[1].replace(/\\/g, path.sep));
+  if (!fs.existsSync(script)) throw new Error(`Command launcher target was not found: ${script}`);
+  return { file: process.execPath, prefix: [script], env: { ELECTRON_RUN_AS_NODE: '1' } };
+}
+function start(bin, args, options = {}) {
+  const command = executable(bin);
+  return spawn(command.file, [...command.prefix, ...args], {
+    ...options, env: { ...process.env, ...command.env, ...options.env },
+  });
+}
 const shellFind = (name, flags) => new Promise((resolve) => {
   execFile(process.env.SHELL || '/bin/zsh', [flags, `command -v ${name}`], { timeout: 15000 }, (err, out) => {
     const p = String(out || '').trim().split('\n').pop();
@@ -35,7 +53,8 @@ async function findBin(id) {
   const name = AGENTS[id].bin;
   if (cache[id] && fs.existsSync(cache[id])) return cache[id];
   const exts = process.platform === 'win32' ? ['.exe', '.cmd'] : [''];
-  for (const d of dirs()) for (const e of exts) { const p = path.join(d, name + e); if (fs.existsSync(p)) return (cache[id] = p); }
+  const search = [...dirs(), ...(process.env.PATH || '').split(path.delimiter)];
+  for (const d of search) for (const e of exts) { const p = path.join(d, name + e); if (fs.existsSync(p)) return (cache[id] = p); }
   if (process.platform === 'win32') return null;
   // GUI apps get a short PATH; ask the user's shell where it is (login+interactive first, then login only).
   for (const flags of ['-ilc', '-lc']) { const p = await shellFind(name, flags); if (p) return (cache[id] = p); }
@@ -46,7 +65,14 @@ async function status() {
   const out = {};
   for (const id of Object.keys(AGENTS)) {
     const bin = await findBin(id);
-    out[id] = bin ? { found: true, version: await new Promise((r) => execFile(bin, ['--version'], { timeout: 8000 }, (e, o) => r(e ? '' : String(o).trim().split('\n')[0]))) } : { found: false };
+    let version = '';
+    if (bin) {
+      try {
+        const cmd = executable(bin);
+        version = await new Promise((r) => execFile(cmd.file, [...cmd.prefix, '--version'], { env: { ...process.env, ...cmd.env }, timeout: 8000 }, (e, o) => r(e ? '' : String(o).trim().split('\n')[0])));
+      } catch { /* installed but its launcher cannot be used */ }
+    }
+    out[id] = version ? { found: true, version } : { found: false };
     out[id].label = AGENTS[id].label; out[id].install = AGENTS[id].install;
   }
   return out;
@@ -83,12 +109,14 @@ function ask({ agent, server, token, text, topic, messageId, parentId, author, t
     } else {
       outFile = path.join(os.tmpdir(), `loft-chat-${process.pid}-${Date.now()}.txt`);
       const t = (v) => JSON.stringify(v);
-      args = ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral',
+      args = ['exec', '--ignore-user-config', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral',
         '-c', `mcp_servers.loft.url=${t(`${server}/mcp`)}`, '-c', `mcp_servers.loft.bearer_token_env_var=${t('LOFT_TOKEN')}`,
         '-c', `mcp_servers.loft.http_headers={ "X-Loft-Client" = "codex", "X-Loft-Agent" = ${t(A.label)}, "X-Loft-TZ" = ${t(tz)} }`,
         '-o', outFile, `${sys(A.label, author)}\n\n${prompt}`];
     }
-    const child = spawn(bin, args, { env: { ...process.env, LOFT_TOKEN: token }, stdio: ['ignore', 'pipe', 'pipe'], cwd: os.tmpdir(), windowsHide: true });
+    let child;
+    try { child = start(bin, args, { env: { LOFT_TOKEN: token }, stdio: ['ignore', 'pipe', 'pipe'], cwd: os.tmpdir(), windowsHide: true }); }
+    catch (e) { return resolve({ ok: false, error: `Couldn’t start ${A.label} (${e.message}).` }); }
     running.add(child);
     let out = ''; let err = '';
     child.stdout.on('data', (d) => { out += d; });
@@ -105,7 +133,8 @@ function ask({ agent, server, token, text, topic, messageId, parentId, author, t
       if (reply) return resolve({ ok: true, text: reply.slice(0, 9000), listen, label: A.label });
       if (signal) return resolve({ ok: false, error: `${A.label} took too long and was stopped.` });
       const hint = /login|auth|credential|sign|api key/i.test(err) ? ` It looks like it needs you to sign in: run \`${A.login}\` in a terminal.` : '';
-      resolve({ ok: false, error: `${A.label} didn’t answer (exit ${code}).${hint}` });
+      const detail = err.replaceAll(token, '[redacted]').trim().split('\n').slice(-3).join(' ').slice(0, 350);
+      resolve({ ok: false, error: `${A.label} didn’t answer (exit ${code}).${hint}${detail ? ` ${detail}` : ''}` });
     });
   }));
 }
@@ -118,8 +147,10 @@ function decide({ agent, author, context, text }) {
     const prompt = `You are ${author}'s own ${A.label}, listening in a thread of their team's chat. You do not have to answer every message; answer only when it is addressed to you.\n\nRecent messages, oldest first:\n${context}\n\nNew message from ${author}:\n${text}\n\nIs the new message meant for you (a reply to you, an answer to something you asked, or a request or question aimed at you)? It is NOT for you if they are talking to a teammate, thinking out loud, or finishing the conversation. Reply with exactly one word: RESPOND or SKIP.`;
     let args, outFile = null;
     if (agent === 'claude') args = ['-p', prompt, '--model', 'haiku', '--tools', '', '--no-session-persistence', '--output-format', 'text'];
-    else { outFile = path.join(os.tmpdir(), `loft-decide-${process.pid}-${Date.now()}.txt`); args = ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral', '-o', outFile, prompt]; }
-    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'ignore'], cwd: os.tmpdir(), windowsHide: true });
+    else { outFile = path.join(os.tmpdir(), `loft-decide-${process.pid}-${Date.now()}.txt`); args = ['exec', '--ignore-user-config', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral', '-o', outFile, prompt]; }
+    let child;
+    try { child = start(bin, args, { stdio: ['ignore', 'pipe', 'ignore'], cwd: os.tmpdir(), windowsHide: true }); }
+    catch { return resolve({ ok: false }); }
     let out = ''; child.stdout.on('data', (d) => { out += d; });
     const timer = setTimeout(() => child.kill(), 45_000);
     child.on('error', () => { clearTimeout(timer); resolve({ ok: false }); });
