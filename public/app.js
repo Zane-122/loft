@@ -111,7 +111,8 @@ async function startApp() {
   renderMe();
   renderTeam();
   connectEvents();
-  if (!localStorage.getItem('loft_notify_asked') && ((DESKTOP && DESKTOP.notify) || (window.Notification && Notification.permission === 'default'))) {
+  if (IOS_APP) IOS_APP.postMessage('enable-push'); // the iPhone app asks iOS for permission and sends back a device token
+  if (!IOS_APP && !localStorage.getItem('loft_notify_asked') && ((DESKTOP && DESKTOP.notify) || (window.Notification && Notification.permission === 'default'))) {
     localStorage.setItem('loft_notify_asked', '1');
     if (DESKTOP && DESKTOP.notify) setTimeout(notifyTest, 2500); // the first real notification is what makes macOS / Windows ask
     else setTimeout(notifyModal, 1500);
@@ -412,7 +413,18 @@ function maybeNotify(m) {
     .catch((e) => { if (!notifyErrorShown) { notifyErrorShown = true; toast(`Could not show notifications: ${e.message}`); } });
   if (DESKTOP && mentionsMe) DESKTOP.attention();
 }
+// The iPhone app: real push notifications through Apple, so they arrive even when the app is closed.
+const IOS_APP = /LoftiOS/.test(navigator.userAgent) && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.loft;
+window.loftNativePush = async (token, env) => { if (!S.token) return; S.pushToken = token; try { await api('POST', '/api/push/register', { token, env }); } catch (e) { console.error('push register', e); } };
+async function iosPushTest() {
+  try { await api('POST', '/api/push/test', {}); toast('Sent. It should reach your phone in a few seconds.'); } catch (e) { toast(e.message || 'Could not send a test'); }
+}
 function notifyModal() {
+  if (IOS_APP) {
+    return openModal(`<h3>🔔 Notifications</h3><p style="margin:0 0 12px;line-height:1.5">Loft sends a push notification to this iPhone when someone <b>mentions you</b> (or uses <b>@everyone</b>) or <b>replies in a thread you’re in</b>, even when the app is closed.</p>
+      <p class="muted" style="margin:0 0 14px;font-size:13px">Not getting them? Open the iPhone Settings app → Notifications → Loft and allow notifications, and check that Focus / Do Not Disturb is off.</p>
+      <div class="actions"><button type="button" class="btn" data-close>Close</button><button type="button" class="btn primary" data-action="ios-push-test">Send a test</button></div>`);
+  }
   const p = DESKTOP && DESKTOP.notify ? 'granted' : window.Notification ? Notification.permission : 'unsupported';
   const where = DESKTOP ? (navigator.platform.startsWith('Mac') ? 'System Settings → Notifications → Loft' : 'Windows Settings → System → Notifications → Loft') : 'your browser’s site settings (the lock icon by the address)';
   const msg = p === 'granted' ? '<b>On.</b> You will get a notification when someone posts and you are not looking at that chat. It is loud when you are mentioned or someone replies in your thread.'
@@ -1291,8 +1303,9 @@ document.addEventListener('click', async (e) => {
       case 'rename-me': return renameModal();
       case 'clear-all-open': e.preventDefault(); return clearAllModal();
       case 'notify-enable': return notifyEnable();
+      case 'ios-push-test': return iosPushTest();
       case 'notify-test': return notifyTest();
-      case 'logout': if (confirm('Sign out? Copy your sign-in key first (Connect AI) if you want to sign back in as the same person.')) { localStorage.removeItem('loft_token'); location.reload(); } return;
+      case 'logout': if (confirm('Sign out? Copy your sign-in key first (Connect AI) if you want to sign back in as the same person.')) { if (S.pushToken) { try { await api('POST', '/api/push/unregister', { token: S.pushToken }); } catch {} } localStorage.removeItem('loft_token'); location.reload(); } return;
       case 'summarize-hint': {
         const t = currentTopic();
         await navigator.clipboard.writeText(`Summarize #${t.name} in Loft from the last 3 days: key decisions, open questions, action items with owners, and new ideas. Then save the summary as a note in #${t.name}.`).catch(() => {});

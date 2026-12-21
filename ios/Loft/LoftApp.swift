@@ -5,6 +5,7 @@ import SwiftUI
 // edge-to-edge layout, native dialogs and links that open in Safari.
 @main
 struct LoftApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @AppStorage("loft.server") private var server = ""
 
     var body: some Scene {

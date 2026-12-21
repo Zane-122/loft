@@ -19,11 +19,16 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.loft.Loft   # change to your own when you sign the app
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1,2"
+    entitlements:
+      path: Loft/Loft.entitlements
+      properties:
+        aps-environment: development   # Xcode switches this to production for TestFlight / App Store builds
     info:
       path: Loft/Info.plist
       properties:
         CFBundleDisplayName: Loft
         UILaunchScreen: {}
+        UIBackgroundModes: [remote-notification]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         ITSAppUsesNonExemptEncryption: false

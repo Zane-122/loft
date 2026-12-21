@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createMcp } from './mcp/core.js';
 import { markdownToPdf } from './pdf.js';
+import { createApns } from './push.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4321);
@@ -78,6 +79,12 @@ CREATE TABLE IF NOT EXISTS thread_reads (
   root_id INTEGER NOT NULL,
   last_read_id INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (user_id, root_id)
+);
+CREATE TABLE IF NOT EXISTS push_tokens (
+  token TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  env TEXT NOT NULL DEFAULT 'production',
+  created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS new_state (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -496,6 +503,7 @@ route('POST', '/api/topics/:topic/messages', ({ req, params, user, body, viaAi }
   const message = getMessage(id);
   broadcast('message.created', { message });
   if (parentId) broadcast('message.updated', { message: getMessage(parentId) });
+  pushForMessage(message).catch((e) => console.error('[push]', e.message));
   return { message };
 });
 
@@ -549,6 +557,56 @@ route('POST', '/api/topics/:topic/read', ({ params, user, body }) => {
      ON CONFLICT(user_id, topic_id) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`).run(user.id, t.id, last);
   return { ok: true };
 });
+// ---- iPhone push notifications (APNs) ----
+const apns = createApns(process.env, { host: { origin: process.env.APNS_ORIGIN } }); // APNS_ORIGIN is for tests only
+const pushText = (s) => String(s || '').replace(/```[\s\S]*?```/g, ' code ').replace(/[*_`>#~]/g, '').replace(/\s+/g, ' ').trim();
+async function pushTo(userId, payload) {
+  const rows = q('SELECT token, env FROM push_tokens WHERE user_id = ?').all(userId);
+  let sent = 0;
+  for (const r of rows) {
+    const res = await apns.send(r.token, payload, { sandbox: r.env === 'sandbox' });
+    if (res.ok) sent++; else if (apns.dead(res)) q('DELETE FROM push_tokens WHERE token = ?').run(r.token);
+    else console.error('[push] failed', res.status, res.reason);
+  }
+  return sent;
+}
+// Who hears about a new message: people it mentions (@name, @everyone), and everyone already in the thread it replies to.
+async function pushForMessage(m) {
+  if (!apns.configured || !q('SELECT 1 FROM push_tokens LIMIT 1').get()) return;
+  const inThread = m.parent_id ? new Set(q('SELECT DISTINCT user_id FROM messages WHERE id = ? OR parent_id = ?').all(m.parent_id, m.parent_id).map((r) => r.user_id)) : new Set();
+  const body = pushText(m.body) || (m.attachments && m.attachments.length ? `📎 ${m.attachments[0].filename}` : '');
+  const who = m.agent ? `${m.user.name}'s ${m.agent}` : m.user.name;
+  for (const u of q('SELECT * FROM users WHERE id != ? AND id IN (SELECT user_id FROM push_tokens)').all(m.user.id)) {
+    const mentioned = mentionRe(u).test(m.body || '');
+    if (!mentioned && !inThread.has(u.id)) continue;
+    await pushTo(u.id, {
+      aps: { alert: { title: `${who} in #${m.topic_name}${m.parent_id ? ' · thread' : ''}`, subtitle: mentioned ? 'Mentioned you' : undefined, body: body.slice(0, 160) || 'New message' },
+        sound: 'default', badge: computeNew(u).length, 'thread-id': `topic-${m.topic_id}` },
+      url: `#/m/${m.id}`,
+    });
+  }
+}
+route('POST', '/api/push/register', ({ user, body, viaAi }) => {
+  if (viaAi) fail(403, 'Only the app can register for push');
+  const token = String(body.token || '').toLowerCase();
+  if (!/^[0-9a-f]{32,200}$/.test(token)) fail(400, 'Not a valid device token');
+  q(`INSERT INTO push_tokens (token, user_id, env, created_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, env = excluded.env`).run(token, user.id, body.env === 'sandbox' ? 'sandbox' : 'production', now());
+  return { ok: true, configured: apns.configured };
+});
+route('POST', '/api/push/unregister', ({ user, body }) => {
+  q('DELETE FROM push_tokens WHERE token = ? AND user_id = ?').run(String(body.token || '').toLowerCase(), user.id);
+  return { ok: true };
+});
+route('GET', '/api/push/status', ({ user }) => ({ configured: apns.configured, devices: q('SELECT COUNT(*) c FROM push_tokens WHERE user_id = ?').get(user.id).c }));
+route('POST', '/api/push/test', async ({ user, viaAi }) => {
+  if (viaAi) fail(403, 'Only you can send yourself a test');
+  if (!apns.configured) fail(503, 'Push is not set up on this server yet (the Apple key is missing)');
+  const sent = await pushTo(user.id, { aps: { alert: { title: 'Loft', body: 'Push notifications are working 🎉' }, sound: 'default' } });
+  if (!sent) fail(404, 'No iPhone is registered yet. Open the Loft iPhone app, allow notifications, then try again.');
+  return { ok: true, sent };
+});
+
 // ---- "New": threads and mentions you have missed ----
 const NEW_WINDOW = 30 * 86_400_000;
 function mentionRe(user) {
