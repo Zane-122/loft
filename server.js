@@ -398,6 +398,18 @@ route('POST', '/api/join', ({ req, body }) => {
 }, { auth: false });
 
 route('GET', '/api/me', ({ user }) => ({ user: publicUser(user) }));
+
+route('PATCH', '/api/me', ({ user, body, viaAi }) => {
+  if (viaAi) fail(403, 'Only you can change your name');
+  const name = str(body.name, 32, 'name', { required: true });
+  if (!/^[\p{L}\p{N} ._-]+$/u.test(name)) fail(400, 'Name can contain letters, numbers, spaces, dots, dashes and underscores');
+  const clash = q('SELECT id FROM users WHERE name = ? COLLATE NOCASE').get(name);
+  if (clash && clash.id !== user.id) fail(409, 'That name is taken');
+  q('UPDATE users SET name = ? WHERE id = ?').run(name, user.id);
+  const me = publicUser(q('SELECT * FROM users WHERE id = ?').get(user.id));
+  broadcast('user.updated', { user: me });
+  return { user: me };
+});
 route('GET', '/api/users', () => ({ users: q('SELECT id, name, color FROM users ORDER BY name').all(), online: onlineIds() }));
 
 // Topics
