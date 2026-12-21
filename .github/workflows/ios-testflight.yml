@@ -1,6 +1,8 @@
 # Signs the iOS app with your Apple developer account and uploads it to TestFlight.
-# Runs when you push a version tag (v*) or start it by hand. Until the five secrets below exist it
+# Runs when you push a version tag (v*) or start it by hand. Until the seven secrets below exist it
 # does nothing (and does not fail), so tagging desktop releases keeps working. Setup: ios/README.md.
+# It signs with YOUR stored certificates (IOS_CERT_P12) instead of letting Xcode make new ones on every run:
+# the runner is a fresh Mac each time, so without them Xcode creates a new certificate per build until Apple's limit is hit.
 name: iOS to TestFlight
 
 on:
@@ -20,14 +22,16 @@ jobs:
       ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID }}
+      IOS_CERT_P12: ${{ secrets.IOS_CERT_P12 }}
+      IOS_CERT_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
     steps:
       - name: Check the signing secrets are set
         id: gate
         working-directory: ${{ github.workspace }}
         run: |
           missing=""
-          for v in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 APPLE_TEAM_ID IOS_BUNDLE_ID; do [ -n "${!v}" ] || missing="$missing $v"; done
-          if [ -n "$missing" ]; then echo "Skipping: add these GitHub secrets first:$missing (see ios/README.md)"; echo "ready=false" >> "$GITHUB_OUTPUT"; else echo "ready=true" >> "$GITHUB_OUTPUT"; fi
+          for v in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 APPLE_TEAM_ID IOS_BUNDLE_ID IOS_CERT_P12 IOS_CERT_PASSWORD; do [ -n "${!v}" ] || missing="$missing $v"; done
+          if [ -n "$missing" ]; then echo "::warning title=iOS build skipped::Add these GitHub secrets first:$missing (see ios/README.md, 'One certificate for CI')"; echo "Skipping: add these GitHub secrets first:$missing (see ios/README.md)"; echo "ready=false" >> "$GITHUB_OUTPUT"; else echo "ready=true" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@v4
         if: steps.gate.outputs.ready == 'true'
       - name: Use the newest Xcode (App Store Connect requires the iOS 26 SDK or later)
@@ -38,7 +42,24 @@ jobs:
       - name: Install XcodeGen and generate the project
         if: steps.gate.outputs.ready == 'true'
         run: brew install xcodegen && xcodegen generate
-      - name: Archive (signed automatically with your account)
+      - name: Load your signing certificates into a temporary keychain
+        if: steps.gate.outputs.ready == 'true'
+        run: |
+          set -eo pipefail
+          KC="$RUNNER_TEMP/loft-signing.keychain-db"; KCPW="$(uuidgen)"
+          printf '%s' "$IOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/certs.p12"
+          security create-keychain -p "$KCPW" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KCPW" "$KC"
+          security import "$RUNNER_TEMP/certs.p12" -k "$KC" -P "$IOS_CERT_PASSWORD" -A -t cert -f pkcs12
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KCPW" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/certs.p12"
+          echo "Certificates available for signing:"; security find-identity -v -p codesigning "$KC"
+          if ! security find-identity -v -p codesigning "$KC" | grep -q "Apple Distribution"; then
+            echo "::error title=No Apple Distribution certificate::IOS_CERT_P12 has no 'Apple Distribution' certificate with its private key. See ios/README.md, 'One certificate for CI'."; exit 1
+          fi
+      - name: Archive (signed with your stored certificates, profile managed by Apple)
         if: steps.gate.outputs.ready == 'true'
         run: |
           set -eo pipefail

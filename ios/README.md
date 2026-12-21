@@ -24,7 +24,17 @@ One-time setup, then every version tag (`git tag v1.3.0 && git push --tags`) or 
    `gh secret set ASC_KEY_ID`, `gh secret set ASC_ISSUER_ID`, `gh secret set ASC_KEY_P8 < AuthKey_XXXX.p8`, `gh secret set APPLE_TEAM_ID` (Membership page), `gh secret set IOS_BUNDLE_ID`.
 5. Run the workflow. After a few minutes the build appears in App Store Connect → TestFlight; add your team under Internal Testing and they install through the TestFlight app.
 
-Until the secrets exist the workflow skips itself, so desktop release tags still work.
+### One certificate for CI
+Each GitHub run is a brand-new Mac, so if it has no certificate of yours Xcode makes a new one every time, and Apple stops you at its limit ("maximum number of certificates"). Give CI your own certificates once and it reuses them forever:
+
+1. On your Mac open Xcode → Settings → Accounts → your team → **Manage Certificates…** → **+** → **Apple Development**, and again **+** → **Apple Distribution** (skip any you already have; they must show here, not just on the website, because they need their private key on this Mac).
+2. Open **Keychain Access** → **My Certificates**. Select the **Apple Development: …** and **Apple Distribution: …** rows together (Cmd-click), right-click → **Export 2 items…**, save as `loft-signing.p12` and choose a password.
+3. Add them as GitHub secrets from a terminal in the repo (neither the file nor the password goes through chat):
+   `base64 -i loft-signing.p12 | gh secret set IOS_CERT_P12` and `gh secret set IOS_CERT_PASSWORD`.
+4. Delete `loft-signing.p12` afterwards, or keep it somewhere private. It is your signing identity.
+5. Never revoke these two certificates. Revoking the "Developer ID Application" one would break the Mac app, so leave that alone too.
+
+Until the secrets exist the workflow skips itself (with a warning on the run), so desktop release tags still work.
 
 GitHub Actions compiles the app for the simulator on every change under `ios/` (see `.github/workflows/ios.yml`).
 
