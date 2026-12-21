@@ -6,7 +6,7 @@
 // that opens the download page instead. Opening the new .dmg and dragging Loft into
 // Applications replaces the old copy; nothing needs deleting and your sign-in is kept.
 const { app, dialog, shell } = require('electron');
-const { execFileSync } = require('node:child_process');
+const { spawnSync } = require('node:child_process');
 const { autoUpdater } = require('electron-updater');
 
 const RELEASES = 'https://github.com/Zane-122/loft/releases/latest';
@@ -15,8 +15,9 @@ const isMac = process.platform === 'darwin';
 // Signed (Developer ID) Mac builds can replace themselves like Windows ones; unsigned ones only send you to the download page.
 const macSigned = () => {
   if (!isMac) return false;
-  try { return /Authority=Developer ID Application/.test(String(execFileSync('codesign', ['-dvv', process.execPath.replace(/\.app\/Contents\/.*$/, '.app')], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' }) || '')); }
-  catch (e) { return /Authority=Developer ID Application/.test(String(e.stderr || '')); }
+  // codesign prints its details on stderr, even when it succeeds.
+  const r = spawnSync('codesign', ['-dvv', process.execPath.replace(/\.app\/Contents\/.*$/, '.app')], { encoding: 'utf8' });
+  return /Authority=Developer ID Application/.test(`${r.stdout || ''}${r.stderr || ''}`);
 };
 const manualMac = isMac && !macSigned();
 
