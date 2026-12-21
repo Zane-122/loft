@@ -117,6 +117,7 @@ async function startApp() {
     else setTimeout(notifyModal, 1500);
   }
   window.addEventListener('hashchange', onRoute);
+  refreshNewCount();
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { syncCurrentChat(); refreshTopics(); markRead(); } });
   onRoute();
   refreshAiStatus(); refreshAgents();
@@ -274,6 +275,7 @@ function handleEvent(ev) {
         if (id) askAgent(m, id); else { const off = AGENT_IDS.find(hit); if (off) agentUnavailable(m, off); else { const L = listeningAgent(m); if (L && activeAgents().includes(L)) followUp(m, L); } }
       }
       clearTyping(m.user.id, m.topic_id, m.parent_id);
+      newSoon();
       if (m.user.id === S.me.id && allLocal().some((x) => x.pending && !x.failed && x.body === m.body && (x.parent_id || null) === (m.parent_id || null))) break; // our own; the POST reply swaps it in
       if (!m.parent_id && S.chatLoad && S.chatLoad.topicId === m.topic_id) {
         S.chatLoad.messages.push(m); // a snapshot request must not overwrite a newer live event
@@ -331,7 +333,7 @@ function handleEvent(ev) {
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
   if (parts[0] === 't' && parts[1]) return { topic: parts[1].toLowerCase(), tab: parts[2] || 'chat', noteId: parts[3] ? Number(parts[3]) : null };
-  if (['notes', 'ideas', 'pins', 'calendar', 'map'].includes(parts[0])) return { topic: null, tab: parts[0], noteId: parts[1] ? Number(parts[1]) : null };
+  if (['new', 'notes', 'ideas', 'pins', 'calendar', 'map'].includes(parts[0])) return { topic: null, tab: parts[0], noteId: parts[1] ? Number(parts[1]) : null };
   return null;
 }
 const EVERYONE = ['everyone', 'channel', 'here'];
@@ -362,9 +364,10 @@ async function onRoute() {
   $('#app').classList.remove('drawer');
   const sameView = prev.topicId === S.route.topicId && prev.tab === r.tab;
   renderSidebar(); renderHeader(); renderTabbar();
-  if (r.tab !== 'chat' && r.tab !== 'pins' && S.thread) closeThread();
+  if (r.tab !== 'chat' && r.tab !== 'pins' && r.tab !== 'new' && S.thread) closeThread();
   try {
     if (r.tab === 'chat') { if (!sameView) await loadChat(); }
+    else if (r.tab === 'new') { if (!sameView) await loadNew(); }
     else if (r.tab === 'notes') { if (!sameView) await loadNotes(); selectNote(r.noteId); }
     else if (r.tab === 'ideas') { if (!sameView) await loadIdeas(); }
     else if (r.tab === 'pins') { if (!sameView) await loadPins(); }
@@ -459,8 +462,8 @@ function renderTabbar() {
 function renderHeader() {
   const t = currentTopic(); const tab = S.route.tab;
   if (!t) {
-    const title = { notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar', map: '✦ Idea map' }[tab] || '';
-    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'map' ? 'How your team’s ideas connect · kept up to date by AI' : 'Across every topic'}</span></div>`;
+    const title = { new: '⚡ New', notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar', map: '✦ Idea map' }[tab] || '';
+    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'new' ? 'Threads and mentions you haven’t seen yet' : tab === 'map' ? 'How your team’s ideas connect · kept up to date by AI' : 'Across every topic'}</span></div>`;
     return;
   }
   const tabs = [['chat', 'Chat', ''], ['notes', 'Notes', t.note_count], ['ideas', 'Ideas', t.open_ideas], ['calendar', 'Calendar', t.upcoming_events], ['pins', 'Pinned', '']];
@@ -803,6 +806,7 @@ async function openThread(id, flashId) {
     <div class="listen-note" id="thread-listen" hidden></div>
     <div class="messages" id="thread-messages"></div>${composerHtml('thread', 'Reply…')}`;
   panel.hidden = false;
+  markThreadRead(r.root.id);
   restoreDraft($('form.composer', panel));
   renderThreadMessages(true); renderListening();
   if (flashId) { const el = $(`#thread-msg-${flashId}`); if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); } }
@@ -817,6 +821,44 @@ function renderThreadMessages(forceBottom = false) {
   if (nearBottom) box.scrollTop = box.scrollHeight;
   const ta = $('textarea[data-edit]', box); if (ta) ta.focus();
   renderTyping();
+}
+// ------------------------------------------------------------------ New: what you have missed
+let newTimer = null;
+function setNewBadge(count, mentions) {
+  S.newCount = count; S.newMentions = mentions;
+  const b = $('#new-badge'); if (!b) return;
+  b.hidden = !count; b.textContent = count; b.classList.toggle('mention', !!mentions);
+}
+async function refreshNewCount() { try { const r = await api('GET', '/api/new/count'); setNewBadge(r.count, r.mentions); } catch {} }
+// Something changed: refresh the badge, and the list if you are looking at it.
+function newSoon() { clearTimeout(newTimer); newTimer = setTimeout(() => { refreshNewCount(); if (S.route && S.route.tab === 'new') loadNew(true); }, 400); }
+async function markThreadRead(rootId) {
+  try { await api('POST', `/api/threads/${rootId}/read`, {}); } catch { return; }
+  const row = $(`.new-item[data-root="${rootId}"]`); if (row) row.classList.add('seen');
+  refreshNewCount();
+}
+function newItemHtml(i) {
+  const r = i.root, l = i.latest, more = i.unread - 1;
+  const where = `#${esc(r.topic_name)}`;
+  const head = l.id === r.id ? `${esc(authorName(l))} mentioned you` : (i.mentioned ? `${esc(authorName(l))} mentioned you in a thread` : `${esc(authorName(l))} replied in a thread`);
+  return `<div class="new-item" data-action="open-new" data-root="${i.root_id}" data-latest="${i.latest_id}">
+    ${avatar(l.user)}
+    <div class="new-main">
+      <div class="new-head"><b>${head}</b>${i.mentioned ? '<span class="new-at">@ You</span>' : ''}<span class="muted">${where} · ${ago(l.created_at)}</span></div>
+      <div class="new-body">${esc(plain(l.body)).slice(0, 220)}</div>
+      ${l.id !== r.id ? `<div class="new-root muted">On: ${esc(authorName(r))}: ${esc(plain(r.body)).slice(0, 90)}</div>` : ''}
+      ${more > 0 ? `<div class="new-more">+${more} more new ${more === 1 ? 'message' : 'messages'} in this thread</div>` : ''}
+    </div></div>`;
+}
+async function loadNew(silent = false) {
+  if (!silent) $('#main-body').innerHTML = `<div class="list-view new-view" id="new-view"><div class="empty">Loading…</div></div>`;
+  let r; try { r = await api('GET', '/api/new'); } catch (e) { return fail(e); }
+  setNewBadge(r.count, r.mentions);
+  const box = $('#new-view'); if (!box || S.route.tab !== 'new') return;
+  S.newItems = r.items;
+  box.innerHTML = r.items.length
+    ? `<div class="new-bar"><span>${r.count} to catch up on${r.mentions ? ` · <b>${r.mentions}</b> ${r.mentions === 1 ? 'mention' : 'mentions'}` : ''}</span><button class="btn sm" data-action="new-read-all">Mark all as read</button></div>${r.items.map(newItemHtml).join('')}`
+    : `<div class="empty"><h3>You’re all caught up</h3>Threads you’re in and anything that mentions you will show up here when you’ve missed it.</div>`;
 }
 function closeThread() { S.thread = null; $('#thread-panel').hidden = true; $('#thread-panel').innerHTML = ''; }
 
@@ -1207,6 +1249,8 @@ document.addEventListener('click', async (e) => {
       case 'reveal-key': $('#secret').textContent = S.token; return;
       case 'copy': await navigator.clipboard.writeText(el.dataset.text); return toast('Copied');
       case 'notify-open': return notifyModal();
+      case 'open-new': return openThread(Number(el.dataset.root), Number(el.dataset.latest)).catch(fail);
+      case 'new-read-all': return api('POST', '/api/new/read', {}).then(() => loadNew(true)).catch(fail);
       case 'rename-me': return renameModal();
       case 'notify-enable': return notifyEnable();
       case 'notify-test': return notifyTest();
