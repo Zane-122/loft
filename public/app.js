@@ -59,7 +59,7 @@ const userByName = (n) => S.users.find((u) => u.name.toLowerCase() === String(n)
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 const plain = (s) => String(s || '').replace(/- \[[ xX]\]/g, '☐').replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim();
 function decorate(root) {
-  for (const el of $$('.mention', root)) if (S.me && el.dataset.mention.toLowerCase() === S.me.name.toLowerCase()) el.classList.add('me');
+  for (const el of $$('.mention', root)) if (S.me && (el.dataset.mention.toLowerCase() === S.me.name.toLowerCase() || EVERYONE.includes(el.dataset.mention.toLowerCase()))) el.classList.add('me');
 }
 
 // ------------------------------------------------------------------ boot / join
@@ -326,7 +326,8 @@ function parseRoute() {
   if (['notes', 'ideas', 'pins', 'calendar', 'map'].includes(parts[0])) return { topic: null, tab: parts[0], noteId: parts[1] ? Number(parts[1]) : null };
   return null;
 }
-window.loftIsMention = (n) => { n = String(n).toLowerCase(); return AGENT_IDS.includes(n) || (S.users || []).some((u) => u.name.toLowerCase() === n); };
+const EVERYONE = ['everyone', 'channel', 'here'];
+window.loftIsMention = (n) => { n = String(n).toLowerCase(); return EVERYONE.includes(n) || AGENT_IDS.includes(n) || (S.users || []).some((u) => u.name.toLowerCase() === n); };
 window.loftTopicHref = (slug) => { const t = (S.topics || []).find((x) => x.name.toLowerCase() === String(slug).toLowerCase()); return t ? topicHref(t) : ''; };
 const topicHref = (t, tab = '') => `#/t/${encodeURIComponent(t.name)}${tab && tab !== 'chat' ? '/' + tab : ''}`;
 const noteHref = (n) => { const t = n.topic_id && topicById(n.topic_id); return S.route.topicId && t ? `${topicHref(t, 'notes')}/${n.id}` : `#/notes/${n.id}`; };
@@ -383,7 +384,7 @@ function maybeNotify(m) {
   const focused = document.visibilityState === 'visible' && document.hasFocus();
   const viewing = (S.route.tab === 'chat' && S.route.topicId === m.topic_id && !m.parent_id) || (S.thread && S.thread.root.id === m.parent_id);
   if (focused && viewing) return;
-  const mentionsMe = new RegExp(`(^|[^\\w])@${S.me.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'i').test(m.body);
+  const mentionsMe = new RegExp(`(^|[^\\w])@(${S.me.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|everyone|channel|here)(?![\\w])`, 'i').test(m.body);
   const myThread = S.thread && S.thread.root.id === m.parent_id;
   // When the app is focused, only interrupt for things aimed at you.
   if (focused && !mentionsMe && !myThread) return;
@@ -693,6 +694,7 @@ function updateSuggest(ta) {
     ? [...S.users, ...activeAgents().filter((a) => !userByName(a)).map((a) => ({ id: -1, name: a, color: '#9a5cd0', ai: true }))].filter((u) => u.name.toLowerCase().includes(w)).sort((x, y) => x.name.toLowerCase().startsWith(w) ? -1 : y.name.toLowerCase().startsWith(w) ? 1 : 0).slice(0, 6)
       .map((u) => ({ insert: '@' + u.name, html: `${avatar(u, 'xs')}<b>${esc(u.name)}</b>${u.ai ? '<span class="muted">your own AI answers</span>' : u.id === S.me.id ? '<span class="muted">you</span>' : S.online.has(u.id) ? '<span class="on">● online</span>' : ''}` }))
     : S.topics.filter((t) => !t.archived && t.name.includes(w)).slice(0, 6).map((t) => ({ insert: '#' + t.name, html: `<span class="hash">#</span><b>${esc(t.name)}</b>${t.description ? `<span class="muted">${esc(t.description.slice(0, 40))}</span>` : ''}` }));
+  if (sym === '@' && ['everyone', 'channel', 'here'].some((k) => k.startsWith(w))) items.unshift({ insert: '@everyone', html: '<span class="avatar xs" style="background:var(--accent)">@</span><b>everyone</b><span class="muted">notify the whole team</span>' });
   if (!items.length) return closeSuggest();
   const form = ta.closest('form');
   SG = { ta, items, i: SG && SG.ta === ta ? Math.min(SG.i, items.length - 1) : 0, start: pos - word.length - 1 };
