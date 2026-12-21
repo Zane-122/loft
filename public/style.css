@@ -1223,3 +1223,34 @@ html[data-theme="highcontrast"] .btn, html[data-theme="highcontrast"] .msg, html
 @media (max-width: 720px) {
   body.typing .tabbar { display: none; }
 }
+
+/* ---------- phone round 2: no sticky hover bar, nothing selects under a held finger, who-reacted, slimmer composer ---------- */
+@media (hover: none) {
+  .msg:hover .msg-actions, .msg .msg-actions, .msg-actions.open { display: none !important; }
+  .msg *, .reaction, .reactions { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  .msg:hover { background: transparent; }
+  .msg.pinned:hover { background: var(--hl-soft); }
+  .msg-menu.arming, .modal-backdrop.arming { pointer-events: none; }
+}
+.who-row { display: flex; gap: 12px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.who-row:last-of-type { border-bottom: 0; }
+.who-emoji { font-size: 26px; line-height: 1.1; }
+@media (max-width: 720px) {
+  .composer { padding: 6px 10px calc(8px + env(safe-area-inset-bottom)); }
+  .composer-box { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "att field send" "pend pend pend"; align-items: end; gap: 2px 4px; padding: 4px; border-radius: 24px; background: var(--bg-soft); border: 1px solid transparent; box-shadow: none; }
+  .composer-box:focus-within { background: var(--bg-soft); border-color: var(--line); box-shadow: none; }
+  .composer-bar { display: contents; }
+  .composer textarea { background: transparent; grid-area: field; padding: 9px 4px; min-height: 22px; max-height: 132px; line-height: 1.35; }
+  .composer-bar .attach-btn { grid-area: att; align-self: end; width: 40px; height: 40px; font-size: 19px; }
+  .composer-bar .send-btn { grid-area: send; align-self: end; width: 40px !important; height: 40px !important; margin: 0; }
+  .pending-atts { grid-area: pend; }
+  .pending-atts:empty { display: none; }
+  .composer-bar .cbtn[data-f="bold"], .composer-bar .cbtn[data-f="italic"], .composer-bar .cbtn[data-f="code"], .composer-bar .cbtn[data-f="link"], .composer-bar .cbtn[data-f="list"], .composer-bar .csep, .composer-bar .spacer, .composer-bar .enter-hint { display: none; }
+  /* @ and urgent sit under the field, only while you are writing */
+  .composer-bar .cbtn[data-f="mention"], .composer-bar .urgent-toggle { display: none; grid-row: 3; width: 36px; height: 34px; align-self: center; justify-self: start; }
+  .composer-bar .cbtn[data-f="mention"] { grid-column: 2; margin-left: 2px; }
+  .composer-bar .urgent-toggle { grid-column: 2; margin-left: 40px; }
+  .composer-box:focus-within .cbtn[data-f="mention"], .composer-box:focus-within .urgent-toggle,
+  .composer-box:has(textarea:not(:placeholder-shown)) .cbtn[data-f="mention"], .composer-box:has(textarea:not(:placeholder-shown)) .urgent-toggle { display: grid; }
+  .composer-box { grid-template-areas: "att field send" "pend pend pend" ". tools ."; }
+}
