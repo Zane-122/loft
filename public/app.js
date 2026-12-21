@@ -10,7 +10,7 @@ const STATUS = { new: '💭 New', exploring: '🔍 Exploring', doing: '🚧 Doin
 const S = {
   token: localStorage.getItem('loft_token'), me: null, config: null,
   topics: [], users: [], online: new Set(), route: {},
-  messages: [], hasMore: false, thread: null, editingId: null, editDraft: '',
+  messages: [], hasMore: false, chatLoad: null, eventSource: null, eventLastSeen: 0, thread: null, editingId: null, editDraft: '',
   notes: [], note: null, noteDirty: false, noteSaving: false, noteTimer: null, noteConflict: null, noteMode: 'edit',
   ideas: [], pins: [],
 };
@@ -113,7 +113,7 @@ async function startApp() {
     else setTimeout(notifyModal, 1500);
   }
   window.addEventListener('hashchange', onRoute);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') markRead(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { syncCurrentChat(); refreshTopics(); markRead(); } });
   onRoute();
   refreshAiStatus(); refreshAgents();
 }
@@ -224,16 +224,22 @@ const aiStatusHtml = () => {
   </div>`;
 };
 // ------------------------------------------------------------------ live events
-function connectEvents() {
+function connectEvents(reconnecting = false) {
+  if (S.eventSource) S.eventSource.close();
   let opened = false;
   const es = new EventSource(`/api/events?token=${encodeURIComponent(S.token)}`);
-  es.onopen = () => { if (opened) { refreshTopics(); reloadView(); } opened = true; };
-  es.onmessage = (e) => { try { handleEvent(JSON.parse(e.data)); } catch (err) { console.error(err); } };
+  S.eventSource = es;
+  S.eventLastSeen = Date.now();
+  es.onopen = () => { S.eventLastSeen = Date.now(); if (opened || reconnecting) { refreshTopics(); reloadView(); } opened = true; };
+  es.onmessage = (e) => { S.eventLastSeen = Date.now(); try { handleEvent(JSON.parse(e.data)); } catch (err) { console.error(err); } };
 }
+setInterval(() => { if (S.eventSource && Date.now() - S.eventLastSeen > 70_000) connectEvents(true); }, 20_000);
 
 const refreshTopics = debounce(async () => {
-  S.topics = (await api('GET', '/api/topics')).topics;
-  renderSidebar(); renderHeader();
+  try {
+    S.topics = (await api('GET', '/api/topics')).topics;
+    renderSidebar(); renderHeader();
+  } catch (e) { console.error('Could not refresh topics', e); }
 }, 250);
 
 function upsert(list, item, key = 'id') {
@@ -258,7 +264,9 @@ function handleEvent(ev) {
       }
       clearTyping(m.user.id, m.topic_id, m.parent_id);
       if (m.user.id === S.me.id && allLocal().some((x) => x.pending && !x.failed && x.body === m.body && (x.parent_id || null) === (m.parent_id || null))) break; // our own; the POST reply swaps it in
-      if (!m.parent_id && S.route.tab === 'chat' && S.route.topicId === m.topic_id) {
+      if (!m.parent_id && S.chatLoad && S.chatLoad.topicId === m.topic_id) {
+        S.chatLoad.messages.push(m); // a snapshot request must not overwrite a newer live event
+      } else if (!m.parent_id && S.route.tab === 'chat' && S.route.topicId === m.topic_id) {
         if (!S.messages.some((x) => x.id === m.id)) {
           const box = $('#messages'); const atBottom = box && box.scrollHeight - box.scrollTop - box.clientHeight < 140;
           S.messages.push(m); if (!atBottom && m.user.id !== S.me.id) S.newCount = (S.newCount || 0) + 1;
@@ -364,6 +372,7 @@ function pushNotify({ title, body, tag, silent, onclick }) {
   const n = new Notification(title, { body, tag, silent }); n.onclick = () => { window.focus(); onclick(); n.close(); }; return Promise.resolve({ ok: true });
 }
 const notifyClicks = new Map();
+let notifyErrorShown = false;
 if (DESKTOP && DESKTOP.onNotifyClick) DESKTOP.onNotifyClick((tag) => { const f = notifyClicks.get(tag); notifyClicks.delete(tag); if (f) f(); });
 function maybeNotify(m) {
   const own = m.user.id === S.me.id;
@@ -374,10 +383,10 @@ function maybeNotify(m) {
   if (focused && viewing) return;
   const mentionsMe = new RegExp(`(^|[^\\w])@${S.me.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'i').test(m.body);
   const myThread = S.thread && S.thread.root.id === m.parent_id;
-  // When the app is focused, only interrupt for things aimed at you.
-  if (focused && !mentionsMe && !myThread) return;
-  pushNotify({ title: `${authorName(m)}${m.via_ai && !m.agent ? ' (via AI)' : ''} in #${m.topic_name}${m.parent_id ? ' · thread' : ''}`,
-    body: m.body.replace(/[*_`>#]/g, '').slice(0, 180), tag: `loft-${m.id}`, silent: own ? false : (!mentionsMe && !myThread), onclick: () => goMessage(m) });
+  Promise.resolve().then(() => pushNotify({ title: `${authorName(m)}${m.via_ai && !m.agent ? ' (via AI)' : ''} in #${m.topic_name}${m.parent_id ? ' · thread' : ''}`,
+    body: m.body.replace(/[*_`>#]/g, '').slice(0, 180), tag: `loft-${m.id}`, silent: own ? false : (!mentionsMe && !myThread), onclick: () => goMessage(m) }))
+    .then((r) => { if (r && r.ok === false && !notifyErrorShown) { notifyErrorShown = true; toast(r.error || 'Could not show notifications'); } })
+    .catch((e) => { if (!notifyErrorShown) { notifyErrorShown = true; toast(`Could not show notifications: ${e.message}`); } });
   if (DESKTOP && mentionsMe) DESKTOP.attention();
 }
 function notifyModal() {
@@ -388,7 +397,7 @@ function notifyModal() {
     : p === 'unsupported' ? '<b>Not supported</b> in this browser. Try the desktop app, or Chrome, Edge or Firefox.'
     : '<b>Not on yet.</b> Press the button and allow it when your computer asks.';
   openModal(`<h3>🔔 Notifications</h3><p style="margin:0 0 12px;line-height:1.5">${msg}</p>
-    <p class="muted" style="margin:0 0 14px;font-size:13px">They only work while Loft is open (the window can be closed on the desktop app, as long as it is still running). ${DESKTOP ? `On your computer also check ${where} and that Focus / Do Not Disturb is off.` : ''}</p>
+    <p class="muted" style="margin:0 0 14px;font-size:13px">They only work while Loft is running. On Windows, closing the window keeps Loft in the system tray; choose Quit Loft there to stop it. ${DESKTOP ? `On your computer also check ${where} and that Focus / Do Not Disturb is off.` : ''}</p>
     <div class="actions"><button type="button" class="btn" data-close>Close</button>${p === 'default' ? '<button type="button" class="btn primary" data-action="notify-enable">Turn on</button>' : ''}${p === 'granted' ? '<button type="button" class="btn primary" data-action="notify-test">Send a test</button>' : ''}</div>`);
 }
 async function notifyEnable() { try { await Notification.requestPermission(); } catch {} notifyModal(); if (window.Notification && Notification.permission === 'granted') notifyTest(); }
@@ -531,12 +540,21 @@ function restoreDraft(form) { const k = draftKey(form); const ta = $('textarea',
 
 async function loadChat() {
   const t = currentTopic();
+  const load = { topicId: t.id, messages: [] };
+  S.chatLoad = load;
   $('#main-body').innerHTML = `<div class="messages-wrap"><div class="messages" id="messages"><div class="empty">Loading…</div></div><button class="jump-new" id="jump-new" data-action="jump-bottom" hidden></button></div>${composerHtml('main', `Message #${t.name}`)}`;
   const form = $('#main-body form.composer'); restoreDraft(form);
   const unread = t.unread || 0;
-  const r = await api('GET', `/api/topics/${t.id}/messages?limit=150`);
-  if (S.route.topicId !== t.id) return;
-  S.messages = r.messages; S.hasMore = r.has_more; S.newCount = 0;
+  let r;
+  try { r = await api('GET', `/api/topics/${t.id}/messages?limit=150`); }
+  catch (e) { if (S.chatLoad === load) S.chatLoad = null; throw e; }
+  if (S.chatLoad !== load) return;
+  S.chatLoad = null;
+  if (S.route.topicId !== t.id || S.route.tab !== 'chat') return;
+  const real = [...r.messages, ...load.messages];
+  const pending = S.messages.filter((x) => x.pending && x.topic_id === t.id && !real.some((m) => m.user.id === x.user.id && m.body === x.body && (m.parent_id || null) === (x.parent_id || null)));
+  const byId = new Map([...real, ...pending].map((m) => [m.id, m]));
+  S.messages = [...byId.values()].sort((a, b) => a.id - b.id); S.hasMore = r.has_more; S.newCount = 0;
   // Where "New" goes: the first of the last `unread` messages from other people.
   S.unreadFrom = null;
   if (unread) { let n = 0; for (let i = S.messages.length - 1; i >= 0; i--) { if (S.messages[i].user.id !== S.me.id && ++n === unread) { S.unreadFrom = S.messages[i].id; break; } } }
@@ -545,6 +563,21 @@ async function loadChat() {
   markRead();
   $('textarea', form).focus();
 }
+async function syncCurrentChat() {
+  const t = currentTopic();
+  if (!t || S.route.tab !== 'chat' || S.chatLoad) return;
+  try {
+    const r = await api('GET', `/api/topics/${t.id}/messages?limit=150`);
+    if (S.route.topicId !== t.id || S.route.tab !== 'chat' || S.chatLoad) return;
+    const seen = new Set(S.messages.map((m) => m.id));
+    const fresh = r.messages.filter((m) => !seen.has(m.id) && !S.messages.some((x) => x.pending && !x.failed && x.user.id === m.user.id && x.body === m.body && (x.parent_id || null) === (m.parent_id || null)));
+    if (!fresh.length) return;
+    S.messages.push(...fresh);
+    S.messages.sort((a, b) => a.id - b.id);
+    renderMessages(); markRead();
+  } catch (e) { console.error('Could not refresh chat', e); }
+}
+setInterval(() => { if (document.visibilityState === 'visible') syncCurrentChat(); }, 15_000);
 function renderMessages(forceBottom = false) {
   const box = $('#messages'); if (!box) return;
   const nearBottom = forceBottom || box.scrollHeight - box.scrollTop - box.clientHeight < 140;

@@ -74,9 +74,9 @@ label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; color: var(-
 .side-link.active, .topic-link.active { background: var(--side-active); color: #fff; }
 .topic-link .hash { color: var(--side-muted); }
 .topic-link .tname { flex: 1; overflow: hidden; text-overflow: ellipsis; }
-.topic-link.unread .tname, .topic-link.unread .hash { color: #fff; font-weight: 700; }
-.topic-link.unread:not(.active) { background: rgba(255,255,255,.14); }
-.topic-link.unread .badge { background: #fff; color: #1a1a1f; }
+.topic-link.unread:not(.active) { background: rgba(154,92,208,.23); box-shadow: inset 3px 0 #aa72ee; }
+.topic-link.unread:not(.active) .tname, .topic-link.unread:not(.active) .hash { color: #d7b6ff; font-weight: 700; }
+.topic-link.unread:not(.active) .badge { background: #aa72ee; color: #18181d; }
 .topic-link.archived { opacity: .5; }
 .badge { background: var(--accent); color: #fff; border-radius: 10px; font-size: 11px; font-weight: 700; padding: 1px 7px; }
 .side-section { display: flex; justify-content: space-between; align-items: center; margin: 14px 8px 4px; font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--side-muted); }

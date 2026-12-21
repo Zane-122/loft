@@ -340,7 +340,7 @@ function broadcast(type, data) {
   for (const c of clients) c.res.write(payload);
 }
 const onlineIds = () => [...new Set([...clients].map((c) => c.userId))];
-setInterval(() => { for (const c of clients) c.res.write(': ping\n\n'); }, 25_000).unref();
+setInterval(() => broadcast('ping', {}), 25_000).unref();
 
 // ---------------------------------------------------------------- routes
 const routes = [];
