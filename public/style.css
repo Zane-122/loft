@@ -171,7 +171,7 @@ label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; color: var(-
 .send-btn:disabled { opacity: .35; cursor: default; }
 
 /* ---------- thread panel */
-.thread-panel { width: 400px; border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
+.thread-panel { position: relative; width: var(--thread-w, 400px); flex-shrink: 0; border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
 .thread-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--line); }
 .thread-head h3 { margin: 0; font-size: 15px; }
 .thread-head .muted { font-size: 12.5px; }
@@ -274,7 +274,7 @@ label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; color: var(-
 
 @media (max-width: 900px) {
   .app { grid-template-columns: 210px 1fr; }
-  .thread-panel { position: fixed; right: 0; top: 0; bottom: 0; width: min(400px, 100%); z-index: 20; box-shadow: var(--shadow); }
+  .thread-panel { position: fixed; right: 0; top: 0; bottom: 0; width: min(var(--thread-w, 400px), 100%); z-index: 20; box-shadow: var(--shadow); }
   .notes-layout { grid-template-columns: 1fr; }
   .notes-layout .notes-list { max-height: 30vh; }
 }
@@ -820,3 +820,13 @@ form.composer.drop .composer-box { outline: 2px dashed var(--accent); outline-of
 .new-body { margin-top: 3px; line-height: 1.4; overflow-wrap: anywhere; }
 .new-root { margin-top: 4px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .new-more { margin-top: 4px; font-size: 12px; color: var(--accent-text); font-weight: 600; }
+
+/* Thread panel: draggable width, or a popup */
+.thread-resize { position: absolute; left: -3px; top: 0; bottom: 0; width: 7px; cursor: col-resize; z-index: 5; }
+.thread-resize:hover, body.resizing .thread-resize { background: var(--accent); opacity: .35; }
+body.resizing { user-select: none; cursor: col-resize; }
+.thread-tools { display: flex; gap: 2px; }
+.thread-panel.popup { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(760px, 92vw); height: min(82vh, 900px); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 24px 70px rgba(0,0,0,.35); z-index: 60; overflow: hidden; }
+.thread-panel.popup .thread-resize { display: none; }
+#thread-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 59; }
+@media (max-width: 720px) { .thread-resize, .thread-pop, #thread-backdrop { display: none !important; } .thread-panel.popup { position: fixed; inset: 0; left: 0; top: 0; transform: none; width: 100%; height: auto; border-radius: 0; border: 0; } }
