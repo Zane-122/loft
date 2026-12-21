@@ -216,4 +216,16 @@
     }, 60);
   });
   if (window.visualViewport) visualViewport.addEventListener('resize', () => { if (!isField(document.activeElement)) window.scrollTo(0, 0); });
+
+  // ---- message box: tapping anywhere on the rounded bar focuses it, and its buttons never steal focus
+  // (a blur on the first tap hid the tools row and moved the page, so the tap on @ / attach / urgent landed on nothing)
+  document.addEventListener('mousedown', (e) => {
+    if (e.target.closest && e.target.closest('.composer-bar button, .composer-bar .cbtn')) e.preventDefault();
+  });
+  document.addEventListener('click', (e) => {
+    if (Date.now() < swallowClickUntil) return;
+    const box = e.target.closest && e.target.closest('.composer-box');
+    if (!box || e.target.closest('button, a, input, textarea, .pending-atts')) return;
+    const ta = box.querySelector('textarea'); if (ta) ta.focus();
+  });
 })();

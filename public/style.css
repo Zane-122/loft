@@ -1254,3 +1254,11 @@ html[data-theme="highcontrast"] .btn, html[data-theme="highcontrast"] .msg, html
   .composer-box:has(textarea:not(:placeholder-shown)) .cbtn[data-f="mention"], .composer-box:has(textarea:not(:placeholder-shown)) .urgent-toggle { display: grid; }
   .composer-box { grid-template-areas: "att field send" "pend pend pend" ". tools ."; }
 }
+
+/* ---------- phone round 3: the page always fills the screen, no double bottom padding ---------- */
+@media (max-width: 720px) {
+  .app { position: fixed; inset: 0; height: auto !important; }
+  #main-body .composer { padding-bottom: 8px; }
+  .composer-box { cursor: text; }
+  .tabbar { padding-bottom: calc(4px + env(safe-area-inset-bottom)); }
+}
