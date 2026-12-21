@@ -73,6 +73,16 @@ CREATE TABLE IF NOT EXISTS reads (
   last_read_id INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (user_id, topic_id)
 );
+CREATE TABLE IF NOT EXISTS thread_reads (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  root_id INTEGER NOT NULL,
+  last_read_id INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, root_id)
+);
+CREATE TABLE IF NOT EXISTS new_state (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  cleared_id INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS notes (
   id INTEGER PRIMARY KEY,
   topic_id INTEGER REFERENCES topics(id) ON DELETE SET NULL,
@@ -536,6 +546,64 @@ route('POST', '/api/topics/:topic/read', ({ params, user, body }) => {
   const last = Number(body.last_id) || q('SELECT COALESCE(MAX(id),0) m FROM messages WHERE topic_id = ?').get(t.id).m;
   q(`INSERT INTO reads (user_id, topic_id, last_read_id) VALUES (?, ?, ?)
      ON CONFLICT(user_id, topic_id) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`).run(user.id, t.id, last);
+  return { ok: true };
+});
+// ---- "New": threads and mentions you have missed ----
+const NEW_WINDOW = 30 * 86_400_000;
+function mentionRe(user) {
+  const n = user.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^\\w])@(${n}|everyone|channel|here)(?![\\w])`, 'i');
+}
+// One item per thread (or top-level message) with something you have not seen:
+// replies in threads you are part of, and any message that mentions you.
+function computeNew(user) {
+  const cleared = (q('SELECT cleared_id c FROM new_state WHERE user_id = ?').get(user.id) || {}).c || 0;
+  const re = mentionRe(user);
+  const rows = q(`SELECT m.id, m.topic_id, m.parent_id, m.user_id, m.body FROM messages m JOIN topics t ON t.id = m.topic_id
+    WHERE t.archived = 0 AND m.created_at >= ? ORDER BY m.id`).all(now() - NEW_WINDOW);
+  const topicRead = new Map(q('SELECT topic_id, last_read_id FROM reads WHERE user_id = ?').all(user.id).map((r) => [r.topic_id, r.last_read_id]));
+  const threadRead = new Map(q('SELECT root_id, last_read_id FROM thread_reads WHERE user_id = ?').all(user.id).map((r) => [r.root_id, r.last_read_id]));
+  const groups = new Map();
+  for (const m of rows) { const k = m.parent_id || m.id; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); }
+  const out = [];
+  for (const [rootId, msgs] of groups) {
+    const root = msgs.find((m) => m.id === rootId) || q('SELECT id, topic_id, parent_id, user_id, body FROM messages WHERE id = ?').get(rootId);
+    if (!root) continue;
+    const mine = [...msgs, root].filter((m) => m.user_id === user.id).map((m) => m.id);
+    const myLast = mine.length ? Math.max(...mine) : 0;
+    const base = Math.max(threadRead.get(rootId) || 0, cleared);
+    const unread = msgs.filter((m) => {
+      if (m.user_id === user.id) return false;
+      const floor = Math.max(base, m.id === rootId ? (topicRead.get(m.topic_id) || 0) : 0);
+      if (m.id <= floor) return false;
+      if (myLast) return m.id > myLast; // you are in this thread: everything after your last message counts
+      return re.test(m.body); // you are not: only the messages that mention you
+    });
+    if (!unread.length) continue;
+    out.push({ root_id: rootId, latest_id: unread[unread.length - 1].id, unread: unread.length, mentioned: unread.some((m) => re.test(m.body)), involved: !!myLast });
+  }
+  out.sort((a, b) => b.latest_id - a.latest_id);
+  return out.slice(0, 100);
+}
+route('GET', '/api/new', ({ user }) => {
+  const items = computeNew(user);
+  if (!items.length) return { items: [], count: 0, mentions: 0 };
+  const ids = [...new Set(items.flatMap((i) => [i.root_id, i.latest_id]))];
+  const byId = new Map(hydrateMessages(q(`${MSG_SELECT} WHERE m.id IN (${ids.map(() => '?').join(',')})`).all(...ids)).map((m) => [m.id, m]));
+  const full = items.map((i) => ({ ...i, root: byId.get(i.root_id), latest: byId.get(i.latest_id) })).filter((i) => i.root && i.latest);
+  return { items: full, count: full.length, mentions: full.filter((i) => i.mentioned).length };
+});
+route('GET', '/api/new/count', ({ user }) => { const items = computeNew(user); return { count: items.length, mentions: items.filter((i) => i.mentioned).length }; });
+route('POST', '/api/threads/:id/read', ({ params, user, body }) => {
+  const m = getMessage(params.id); const root = m.parent_id || m.id;
+  const last = Number(body.last_id) || q('SELECT COALESCE(MAX(id), 0) m FROM messages WHERE id = ? OR parent_id = ?').get(root, root).m;
+  q(`INSERT INTO thread_reads (user_id, root_id, last_read_id) VALUES (?, ?, ?)
+     ON CONFLICT(user_id, root_id) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`).run(user.id, root, last);
+  return { ok: true };
+});
+route('POST', '/api/new/read', ({ user }) => {
+  const last = q('SELECT COALESCE(MAX(id), 0) m FROM messages').get().m;
+  q(`INSERT INTO new_state (user_id, cleared_id) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET cleared_id = excluded.cleared_id`).run(user.id, last);
   return { ok: true };
 });
 // "Someone is typing" signal. Nothing is stored; clients hide it after a few seconds.
