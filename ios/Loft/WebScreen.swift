@@ -78,6 +78,10 @@ struct WebView: UIViewRepresentable {
         if #available(iOS 15.0, *) { web.underPageBackgroundColor = bg }
         if #available(iOS 16.4, *) { web.isInspectable = true }
         model.webView = web; model.initial = server
+        // Safety net: when the keyboard goes away, make sure the page is back at the top (no black strip left under the composer).
+        NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak web] _ in
+            web?.scrollView.setContentOffset(.zero, animated: false)
+        }
         model.startPush()
         web.load(URLRequest(url: server))
         return web
@@ -97,6 +101,8 @@ struct WebView: UIViewRepresentable {
             case "change-server": DispatchQueue.main.async { self.onChangeServer() }
             case "haptic-light": UIImpactFeedbackGenerator(style: .light).impactOccurred()
             case "haptic-medium": UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            case "haptic-select": UISelectionFeedbackGenerator().selectionChanged()
+            case "haptic-success": UINotificationFeedbackGenerator().notificationOccurred(.success)
             case "enable-push":
                 Push.enable()
                 if let t = UserDefaults.standard.string(forKey: "loft.pushToken") { DispatchQueue.main.async { self.model.sendToken(t) } }

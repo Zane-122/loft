@@ -15,7 +15,7 @@
     try {
       const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.loft;
       if (h) h.postMessage('haptic-' + (kind || 'light'));
-      else if (navigator.vibrate) navigator.vibrate(kind === 'medium' ? 18 : 8);
+      else if (navigator.vibrate) navigator.vibrate(kind === 'medium' ? 18 : kind === 'success' ? [8, 40, 8] : 8);
     } catch {}
   };
 
@@ -68,6 +68,8 @@
     g.dx = t.clientX - g.x; g.dy = t.clientY - g.y;
     const adx = Math.abs(g.dx), ady = Math.abs(g.dy);
     if (g.press && (adx > 9 || ady > 9)) { clearTimeout(g.press); g.press = null; }
+    // Dragging the conversation down hides the keyboard, like Messages does.
+    if (g.dy > 26 && ady > adx && g.el.closest && g.el.closest('.messages') && /^(TEXTAREA|INPUT)$/.test((document.activeElement || {}).tagName || '')) document.activeElement.blur();
     if (g.pressed) return;
     if (!g.lock && (adx > 9 || ady > 9)) g.lock = adx > ady * 1.2 ? 'x' : 'y';
     if (!g.kind) return;
@@ -177,4 +179,23 @@
     }
   }, true);
   document.addEventListener('contextmenu', (e) => { if (e.target.closest && e.target.closest('.msg')) e.preventDefault(); });
+
+  // ---- feedback on taps
+  document.addEventListener('click', (e) => {
+    if (Date.now() < swallowClickUntil) return;
+    const t = e.target.closest && e.target.closest('.tb, .topic-link, .side-link, .tab, .reaction, .mm-react button, .send-btn, .btn.primary, .cal-bar button, [data-c="nav"]');
+    if (t) window.haptic(t.matches('.tb, .topic-link, .side-link, .tab') ? 'select' : 'light');
+  });
+  document.addEventListener('submit', (e) => { if (e.target.matches && e.target.matches('form.composer')) window.haptic('success'); }, true);
+
+  // ---- keyboard: the tab bar steps aside while typing, and the page snaps back when the keyboard goes
+  const isField = (el) => el && /^(TEXTAREA|INPUT)$/.test(el.tagName);
+  document.addEventListener('focusin', (e) => { if (phone() && isField(e.target)) document.body.classList.add('typing'); });
+  document.addEventListener('focusout', () => {
+    setTimeout(() => {
+      if (isField(document.activeElement)) return;
+      document.body.classList.remove('typing'); window.scrollTo(0, 0); document.documentElement.scrollTop = 0;
+    }, 60);
+  });
+  if (window.visualViewport) visualViewport.addEventListener('resize', () => { if (!isField(document.activeElement)) window.scrollTo(0, 0); });
 })();

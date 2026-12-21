@@ -1458,14 +1458,7 @@ setInterval(() => { if (S.note && !S.noteDirty) setSaveState(); }, 30_000);
 
 boot().catch(fail);
 
-// Touch screens have no hover: tapping a message shows its actions bar.
-document.addEventListener('click', (e) => {
-  if (!matchMedia('(hover: none)').matches) return;
-  const msg = e.target.closest('.msg');
-  for (const m of $$('.msg.tap-open')) if (m !== msg) m.classList.remove('tap-open');
-  if (!msg || e.target.closest('a, button, input, textarea, .msg-actions, .reaction, .att')) return;
-  msg.classList.toggle('tap-open');
-});
+// Touch screens have no hover, so there is no actions bar to tap: press and hold a message instead (touch.js).
 
 // Inside the iOS app the sign-in screen can hand control back to the native server picker.
 if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.loft && $('#native-switch')) $('#native-switch').hidden = false;
