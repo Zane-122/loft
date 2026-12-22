@@ -1304,3 +1304,10 @@ html[data-theme="highcontrast"] .btn, html[data-theme="highcontrast"] .msg, html
 .callout-warning { border-left-color: #d9a21b; background: rgba(217, 162, 27, .13); }
 .callout-caution, .callout-danger, .callout-important { border-left-color: #d64545; background: rgba(214, 69, 69, .10); }
 .callout-question { border-left-color: #8b5cf6; background: rgba(139, 92, 246, .10); }
+
+/* Wide content (tables, code, callouts) must stay inside the message column, scrolling sideways if needed */
+.msg { grid-template-columns: 34px minmax(0, 1fr); }
+.msg-main, .body { min-width: 0; max-width: 100%; }
+.body { overflow-wrap: anywhere; }
+.body .codeblock pre, .body .md-drawing pre { overflow-x: auto; }
+.body .callout, .body .md-details, .body .md-drawing, .body .codeblock { max-width: 100%; box-sizing: border-box; }
