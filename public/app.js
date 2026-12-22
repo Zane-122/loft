@@ -599,7 +599,8 @@ async function loadChat() {
   renderMessages(true);
   const nd = $('#new-divider'); if (nd) nd.scrollIntoView({ block: 'center' });
   markRead();
-  $('textarea', form).focus();
+  // On a phone, focusing without a tap leaves the field "focused" with no keyboard, and iOS then ignores the real tap. Leave it for the user.
+  if (!matchMedia('(hover: none)').matches) $('textarea', form).focus();
 }
 async function syncCurrentChat() {
   const t = currentTopic();
@@ -844,7 +845,7 @@ async function openThread(id, flashId) {
   restoreDraft($('form.composer', panel));
   renderThreadMessages(true); renderListening();
   if (flashId) { const el = $(`#thread-msg-${flashId}`); if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); } }
-  $('textarea', panel).focus();
+  if (!matchMedia('(hover: none)').matches) $('textarea', panel).focus();
 }
 function renderThreadMessages(forceBottom = false) {
   const box = $('#thread-messages'); if (!box || !S.thread) return;

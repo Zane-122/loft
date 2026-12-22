@@ -209,13 +209,27 @@
   // ---- keyboard: the tab bar steps aside while typing, and the page snaps back when the keyboard goes
   const isField = (el) => el && /^(TEXTAREA|INPUT)$/.test(el.tagName);
   document.addEventListener('focusin', (e) => { if (phone() && isField(e.target)) document.body.classList.add('typing'); });
+  // A field that disappears while focused (signing in, changing topic) never reports focusout, so check now and then.
+  setInterval(() => { if (document.body.classList.contains('typing') && !isField(document.activeElement)) document.body.classList.remove('typing'); }, 700);
   document.addEventListener('focusout', () => {
     setTimeout(() => {
       if (isField(document.activeElement)) return;
       document.body.classList.remove('typing'); window.scrollTo(0, 0); document.documentElement.scrollTop = 0;
     }, 60);
   });
-  if (window.visualViewport) visualViewport.addEventListener('resize', () => { if (!isField(document.activeElement)) window.scrollTo(0, 0); });
+  if (window.visualViewport) {
+    let lastH = visualViewport.height;
+    const pin = () => {
+      const v = visualViewport;
+      // The keyboard's own "done" button hides it but leaves the field focused; iOS then ignores the next tap on it. Let go of it.
+      if (phone() && v.height - lastH > 80 && isField(document.activeElement)) document.activeElement.blur();
+      lastH = v.height;
+      if (!isField(document.activeElement)) window.scrollTo(0, 0);
+    };
+    visualViewport.addEventListener('resize', pin);
+    visualViewport.addEventListener('scroll', pin);
+    document.addEventListener('focusin', () => setTimeout(pin, 120));
+  }
 
   // ---- message box: tapping anywhere on the rounded bar focuses it, and its buttons never steal focus
   // (a blur on the first tap hid the tools row and moved the page, so the tap on @ / attach / urgent landed on nothing)
