@@ -102,6 +102,13 @@ struct WebView: UIViewRepresentable {
 
         // The page can ask to switch workspace (the sign-in screen offers it inside the app).
         func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let body = message.body as? String, body.hasPrefix("bg:"), let c = UIColor(loftHex: String(body.dropFirst(3))) {
+                DispatchQueue.main.async {
+                    message.webView?.backgroundColor = c; message.webView?.scrollView.backgroundColor = c
+                    NotificationCenter.default.post(name: .loftPageColor, object: c)
+                }
+                return
+            }
             switch message.body as? String {
             case "change-server": DispatchQueue.main.async { self.onChangeServer() }
             case "haptic-light": UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -166,5 +173,17 @@ struct WebView: UIViewRepresentable {
             a.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(a.textFields?.first?.text) })
             if let vc = top() { vc.present(a, animated: true) } else { completionHandler(nil) }
         }
+    }
+}
+
+extension Notification.Name { static let loftPageColor = Notification.Name("loft.pageColor") }
+
+extension UIColor {
+    /// "#rrggbb" → colour (the page tells the app its background colour so no dark gap shows around the keyboard).
+    convenience init?(loftHex: String) {
+        var h = loftHex.trimmingCharacters(in: .whitespaces)
+        if h.hasPrefix("#") { h.removeFirst() }
+        guard h.count == 6, let v = UInt32(h, radix: 16) else { return nil }
+        self.init(red: CGFloat((v >> 16) & 255) / 255, green: CGFloat((v >> 8) & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1)
     }
 }

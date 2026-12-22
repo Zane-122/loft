@@ -12,6 +12,8 @@
     document.documentElement.setAttribute('data-theme', r);
     var bar = document.querySelector('meta[name="theme-color"]');
     if (bar) bar.setAttribute('content', (THEMES[r] || THEMES.light)[0]);
+    // The iPhone app paints its own window behind the page (visible as a sliver by the keyboard): tell it the page colour.
+    try { var h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.loft; if (h) h.postMessage('bg:' + (THEMES[r] || THEMES.light)[1]); } catch (e) {}
   }
   window.loftTheme = {
     order: ORDER, labels: LABELS, themes: THEMES, get: get,
