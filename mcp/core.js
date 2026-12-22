@@ -1,7 +1,7 @@
 // Loft MCP tools, served by the Loft server itself (POST /mcp) so every client gets new tools
 // on deploy. The stdio file people download (mcp/loft-mcp.js) only forwards to this.
 export const VERSION = '2.0.0';
-export const INSTRUCTIONS = 'Loft is the team\'s chat + shared notes + ideas board + calendar. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked; messages can carry PDF attachments (read them with read_pdf, send with attach_pdf); the calendar holds team events (call list_events first to get today\'s date and the user\'s timezone). Read before you write. Cite messages as [msg id]. The idea map is a read-only graph of how the team\'s ideas connect; only the AI changes it, through update_idea_map, and only when the user asks to update/refresh it (see the update_idea_map prompt). You can react to messages with react_to_message, and delete the user\'s own messages (and your own replies) with delete_message, only when asked. Only post messages or PDFs, edit notes, change ideas or calendar events when the user asks; prefer update_note mode "append" over "replace".';
+export const INSTRUCTIONS = 'Loft is the team\'s chat + shared notes + ideas board + calendar. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked; messages can carry PDF attachments (read them with read_pdf, send with attach_pdf); the calendar holds team events (call list_events first to get today\'s date and the user\'s timezone). Read before you write. Cite messages as [msg id]. The idea map is a read-only graph of how the team\'s ideas connect; only the AI changes it, through update_idea_map, and only when the user asks to update/refresh it (see the update_idea_map prompt). You can react to messages with react_to_message, and delete the user\'s own messages (and your own replies) with delete_message, only when asked. Only post messages or PDFs, edit notes, change ideas or calendar events when the user asks; prefer update_note mode "append" over "replace". Write messages in Markdown: **bold**, *italic*, `code`, fenced code blocks, # / ## / ### headings, - bullet and 1. numbered lists (one level), - [ ] task lists, > quotes, [links](https://…), and | tables |. Keep it short; do not use raw HTML or deeper headings. Mention people as @name and topics as #topic.';
 
 const STATUSES = ['new', 'exploring', 'doing', 'done', 'parked'];
 const DOWS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -178,10 +178,10 @@ export function createMcp({ api, tz, base }) {
     },
     {
       name: 'post_message',
-      description: 'Post a message to a topic, or reply in a thread. Posts appear as the user with a "via AI" label. Markdown is supported. Only post when the user asked you to.',
+      description: 'Post a message to a topic, or reply in a thread. Posts appear as the user with a "via AI" label. Write the message in Markdown (**bold**, `code`, lists, headings, > quotes, links, tables). Only post when the user asked you to.',
       inputSchema: {
         type: 'object', required: ['topic', 'text'],
-        properties: { topic: topicArg, text: { type: 'string', description: 'Message body (Markdown)' }, thread_id: { type: 'number', description: 'Reply in this thread (id of the root or any reply)' } },
+        properties: { topic: topicArg, text: { type: 'string', description: 'Message body, written in Markdown' }, thread_id: { type: 'number', description: 'Reply in this thread (id of the root or any reply)' } },
       },
       annotations: WRITE,
       async run({ topic, text, thread_id }) {

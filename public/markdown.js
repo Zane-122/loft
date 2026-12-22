@@ -27,6 +27,25 @@
     const slots = [];
     let text = esc(src || '');
     text = text.replace(/```[^\n]*\n?([\s\S]*?)```/g, (_, code) => { slots.push(`<pre><code>${code.replace(/\n$/, '')}</code></pre>`); return `\n\u0001${slots.length - 1}\u0001\n`; });
+    // Tables: a header row, a |---|---| row, then body rows.
+    {
+      const L = text.split('\n'), out = [];
+      const cells = (r) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+      const isRow = (r) => /^\s*\|.*\|\s*$/.test(r);
+      for (let i = 0; i < L.length; i++) {
+        if (isRow(L[i]) && i + 1 < L.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(L[i + 1]) && L[i + 1].includes('|')) {
+          const head = cells(L[i]), align = cells(L[i + 1]).map((c) => (/^:-+:$/.test(c) ? 'center' : /-:$/.test(c) ? 'right' : ''));
+          const td = (tag, c, n) => `<${tag}${align[n] ? ` style="text-align:${align[n]}"` : ''}>${inline(c, slots)}</${tag}>`;
+          let html = `<div class="md-table"><table><thead><tr>${head.map((c, n) => td('th', c, n)).join('')}</tr></thead><tbody>`;
+          i += 2;
+          for (; i < L.length && isRow(L[i]); i++) html += `<tr>${head.map((_, n) => td('td', cells(L[i])[n] || '', n)).join('')}</tr>`;
+          i--;
+          slots.push(html + '</tbody></table></div>');
+          out.push(`\u0001${slots.length - 1}\u0001`);
+        } else out.push(L[i]);
+      }
+      text = out.join('\n');
+    }
     const lines = text.split('\n');
     let html = '', list = null, para = [], quote = [], taskIdx = 0;
     const flushPara = () => { if (para.length) { html += `<p>${para.map((l) => inline(l, slots)).join('<br>')}</p>`; para = []; } };
