@@ -52,6 +52,11 @@ final class WebModel: ObservableObject {
     var initial: URL?
 }
 
+/// A web view without iOS's own ▲ ▼ ✓ bar above the keyboard (it left a dark strip between the keyboard and the message box).
+final class LoftWebView: WKWebView {
+    override var inputAccessoryView: UIView? { nil }
+}
+
 struct WebView: UIViewRepresentable {
     let server: URL
     let model: WebModel
@@ -65,7 +70,7 @@ struct WebView: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true
         config.applicationNameForUserAgent = "LoftiOS/1.2"
         config.userContentController.add(context.coordinator, name: "loft")
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = LoftWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
         web.allowsBackForwardNavigationGestures = false   // the left edge opens the menu drawer instead
@@ -97,6 +102,13 @@ struct WebView: UIViewRepresentable {
 
         // The page can ask to switch workspace (the sign-in screen offers it inside the app).
         func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let body = message.body as? String, body.hasPrefix("bg:"), let c = UIColor(loftHex: String(body.dropFirst(3))) {
+                DispatchQueue.main.async {
+                    message.webView?.backgroundColor = c; message.webView?.scrollView.backgroundColor = c
+                    NotificationCenter.default.post(name: .loftPageColor, object: c)
+                }
+                return
+            }
             switch message.body as? String {
             case "change-server": DispatchQueue.main.async { self.onChangeServer() }
             case "haptic-light": UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -161,5 +173,17 @@ struct WebView: UIViewRepresentable {
             a.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(a.textFields?.first?.text) })
             if let vc = top() { vc.present(a, animated: true) } else { completionHandler(nil) }
         }
+    }
+}
+
+extension Notification.Name { static let loftPageColor = Notification.Name("loft.pageColor") }
+
+extension UIColor {
+    /// "#rrggbb" → colour (the page tells the app its background colour so no dark gap shows around the keyboard).
+    convenience init?(loftHex: String) {
+        var h = loftHex.trimmingCharacters(in: .whitespaces)
+        if h.hasPrefix("#") { h.removeFirst() }
+        guard h.count == 6, let v = UInt32(h, radix: 16) else { return nil }
+        self.init(red: CGFloat((v >> 16) & 255) / 255, green: CGFloat((v >> 8) & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1)
     }
 }

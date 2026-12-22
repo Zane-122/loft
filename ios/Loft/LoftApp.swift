@@ -7,6 +7,7 @@ import SwiftUI
 struct LoftApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @AppStorage("loft.server") private var server = ""
+    @State private var pageColor = Color(red: 0.094, green: 0.094, blue: 0.114)
 
     var body: some Scene {
         WindowGroup {
@@ -18,7 +19,14 @@ struct LoftApp: App {
                     SetupView(onConnect: { server = $0 })
                 }
             }
-            .background(Color(red: 0.094, green: 0.094, blue: 0.114).ignoresSafeArea())
+            .background(pageColor.ignoresSafeArea())
+            .onReceive(NotificationCenter.default.publisher(for: .loftPageColor)) {
+                if let c = $0.object as? UIColor {
+                    pageColor = Color(c)
+                    // the window itself sits behind the keyboard's rounded corners
+                    for scene in UIApplication.shared.connectedScenes { for w in (scene as? UIWindowScene)?.windows ?? [] { w.backgroundColor = c } }
+                }
+            }
             .preferredColorScheme(.light)
         }
     }
