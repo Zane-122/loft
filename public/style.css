@@ -1266,5 +1266,41 @@ html[data-theme="highcontrast"] .btn, html[data-theme="highcontrast"] .msg, html
 /* Markdown tables (agents use them a lot) */
 .md-table { overflow-x: auto; margin: 6px 0; max-width: 100%; }
 .md-table table { border-collapse: collapse; font-size: .92em; }
-.md-table th, .md-table td { border: 1px solid var(--border, #e4e4e8); padding: 4px 10px; text-align: left; vertical-align: top; }
-.md-table th { background: var(--bg-soft, #f7f7f8); font-weight: 600; }
+.md-table th, .md-table td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; vertical-align: top; }
+.md-table th { background: var(--code-bg); font-weight: 600; }
+
+/* Markdown, full set */
+.body h4, .body h5, .body h6 { margin: 8px 0 3px; line-height: 1.3; font-size: 1em; }
+.body h4 { font-size: 1.05em; } .body h6 { color: var(--muted); }
+.body h1 { font-size: 1.45em; } .body h2 { font-size: 1.25em; } .body h3 { font-size: 1.08em; }
+.body ul ul, .body ol ol, .body ul ol, .body ol ul { margin: 2px 0; }
+.body li > p { margin: 0 0 4px; }
+.body hr { border: none; border-top: 1px solid var(--line); margin: 10px 0; }
+.body mark { background: rgba(250, 204, 21, .4); color: inherit; padding: 0 2px; border-radius: 3px; }
+.body dl { margin: 6px 0; } .body dt { font-weight: 600; } .body dd { margin: 0 0 4px 18px; color: var(--muted); }
+.body blockquote > :first-child { margin-top: 0; } .body blockquote > :last-child { margin-bottom: 0; }
+.body .fnref { font-size: .75em; color: var(--accent, #5b5bd6); }
+.body .footnotes { font-size: .88em; color: var(--muted); } .body .footnotes ol { margin: 0; }
+.body .md-img { max-width: min(100%, 420px); max-height: 320px; border-radius: 8px; border: 1px solid var(--line); display: block; margin: 4px 0; }
+.codeblock { margin: 6px 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--code-bg); }
+.codeblock .cb-head { display: flex; justify-content: space-between; align-items: center; padding: 3px 6px 3px 10px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--line); text-transform: lowercase; }
+.codeblock .cb-copy { font: inherit; border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 3px 8px; border-radius: 6px; }
+.codeblock .cb-copy:hover { background: var(--code-inline); color: inherit; }
+.body .codeblock pre, .body .md-drawing pre { border: 0; margin: 0; border-radius: 0; background: transparent; }
+.tk-c { color: var(--muted); font-style: italic; } .tk-s { color: #1e9d6e; } .tk-n { color: #d9822b; } .tk-k { color: #7b6cf0; font-weight: 500; }
+.tk-add { color: #1e9d6e; background: rgba(30, 157, 110, .12); display: inline-block; width: 100%; } .tk-del { color: #d64545; background: rgba(214, 69, 69, .12); display: inline-block; width: 100%; }
+.md-drawing { margin: 6px 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #fff; }
+.md-drawing > img { display: block; max-width: min(100%, 520px); height: auto; margin: 0 auto; }
+.md-drawing details { border-top: 1px solid var(--line); background: var(--code-bg); font-size: 12px; }
+.md-drawing summary { cursor: pointer; padding: 4px 10px; color: var(--muted); }
+.md-details { margin: 6px 0; border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; }
+.md-details > summary { cursor: pointer; padding: 6px 0; font-weight: 600; }
+.md-details[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+.md-details-body { padding-bottom: 6px; }
+.callout { margin: 6px 0; padding: 8px 12px; border-radius: 8px; border-left: 4px solid #5b5bd6; background: rgba(91, 91, 214, .10); }
+.callout-title { font-weight: 700; margin-bottom: 2px; }
+.callout > :last-child { margin-bottom: 0; }
+.callout-tip, .callout-success { border-left-color: #1e9d6e; background: rgba(30, 157, 110, .10); }
+.callout-warning { border-left-color: #d9a21b; background: rgba(217, 162, 27, .13); }
+.callout-caution, .callout-danger, .callout-important { border-left-color: #d64545; background: rgba(214, 69, 69, .10); }
+.callout-question { border-left-color: #8b5cf6; background: rgba(139, 92, 246, .10); }
