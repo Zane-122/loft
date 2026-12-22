@@ -52,6 +52,11 @@ final class WebModel: ObservableObject {
     var initial: URL?
 }
 
+/// A web view without iOS's own ▲ ▼ ✓ bar above the keyboard (it left a dark strip between the keyboard and the message box).
+final class LoftWebView: WKWebView {
+    override var inputAccessoryView: UIView? { nil }
+}
+
 struct WebView: UIViewRepresentable {
     let server: URL
     let model: WebModel
@@ -65,7 +70,7 @@ struct WebView: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true
         config.applicationNameForUserAgent = "LoftiOS/1.2"
         config.userContentController.add(context.coordinator, name: "loft")
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = LoftWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
         web.allowsBackForwardNavigationGestures = false   // the left edge opens the menu drawer instead
