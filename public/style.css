@@ -1311,3 +1311,8 @@ html[data-theme="highcontrast"] .btn, html[data-theme="highcontrast"] .msg, html
 .body { overflow-wrap: anywhere; }
 .body .codeblock pre, .body .md-drawing pre { overflow-x: auto; }
 .body .callout, .body .md-details, .body .md-drawing, .body .codeblock { max-width: 100%; box-sizing: border-box; }
+
+.md-drawing { position: relative; }
+.md-drawing > pre { border-top: 1px solid var(--line) !important; background: var(--code-bg) !important; padding: 10px; font-size: 12px; text-align: left; }
+.md-src-btn { position: absolute; top: 6px; right: 6px; font: 600 11px ui-monospace, monospace; padding: 3px 7px; border-radius: 6px; border: 1px solid rgba(0,0,0,.12); background: rgba(255,255,255,.85); color: #666; cursor: pointer; opacity: .55; }
+.md-src-btn:hover, .md-src-btn.on { opacity: 1; }

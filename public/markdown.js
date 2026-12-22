@@ -89,7 +89,7 @@
     if (l === 'svg' && /<svg[\s>]/i.test(code)) {
       // A drawing: shown as a picture (an <img> can never run scripts), source one tap away.
       const src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(code.trim());
-      return `<div class="md-drawing"><img src="${src}" alt="Drawing"><details><summary>Source</summary><pre><code>${highlight(code, 'xml')}</code></pre></details></div>`;
+      return `<div class="md-drawing"><img src="${src}" alt="Drawing"><button type="button" class="md-src-btn" title="Show the SVG code" aria-label="Show the SVG code">&lt;/&gt;</button><pre hidden><code>${highlight(code, 'xml')}</code></pre></div>`;
     }
     return `<div class="codeblock"><div class="cb-head"><span>${esc(lang || 'code')}</span><button type="button" class="cb-copy">Copy</button></div><pre><code>${highlight(code, lang)}</code></pre></div>`;
   }
@@ -279,6 +279,14 @@
       return n === idx ? m[1] + (m[2] === ' ' ? 'x' : ' ') + m[3] : line;
     }).join('\n');
   };
+
+  // Corner button on drawings: show / hide the SVG code.
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest && e.target.closest('.md-src-btn');
+    if (!b) return;
+    const pre = b.parentNode.querySelector('pre'); pre.hidden = !pre.hidden;
+    b.classList.toggle('on', !pre.hidden);
+  });
 
   // Copy button on code blocks.
   document.addEventListener('click', (e) => {
