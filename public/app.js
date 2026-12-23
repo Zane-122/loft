@@ -271,7 +271,7 @@ function connectEvents(reconnecting = false) {
   const es = new EventSource(`/api/events?token=${encodeURIComponent(S.token)}`);
   S.eventSource = es;
   S.eventLastSeen = Date.now();
-  es.onopen = () => { S.eventLastSeen = Date.now(); if (opened || reconnecting) { refreshTopics(); refreshLater(); reloadView(); } opened = true; };
+  es.onopen = () => { S.eventLastSeen = Date.now(); if (opened || reconnecting) { refreshTopics(); refreshLater(); reloadView(); liveResync(); } opened = true; };
   es.onmessage = (e) => { S.eventLastSeen = Date.now(); try { handleEvent(JSON.parse(e.data)); } catch (err) { console.error(err); } };
 }
 setInterval(() => { if (S.eventSource && Date.now() - S.eventLastSeen > 70_000) connectEvents(true); }, 20_000);
@@ -289,6 +289,7 @@ function upsert(list, item, key = 'id') {
 }
 
 function handleEvent(ev) {
+  if (/^(idea|event|calendar|presence|user|topic|message\.created)/.test(ev.type)) livePoke();
   switch (ev.type) {
     case 'presence': S.online = new Set(ev.online); renderTeam(); break;
     case 'typing': if (ev.user_id !== S.me.id) showTyping(ev); break;
@@ -331,6 +332,7 @@ function handleEvent(ev) {
       }
       break;
     }
+    case 'live.changed': liveChanged(ev); break;
     case 'message.updated': {
       const m = ev.message;
       const i = S.messages.findIndex((x) => x.id === m.id);
@@ -570,7 +572,7 @@ function messageHtml(m, { compact = false, ctx = 'main', showTopic = false, unre
     </div>`;
   const body = editing
     ? `<div class="edit-box"><textarea data-edit="${m.id}">${esc(S.editDraft)}</textarea><div class="row"><button class="btn sm primary" data-action="save-edit" data-id="${m.id}">Save</button><button class="btn sm" data-action="cancel-edit">Cancel</button><span class="muted small">Enter to save · Esc to cancel</span></div></div>`
-    : `${m.body ? `<div class="body">${md(m.body)}</div>` : ''}${pollHtml(m)}${attachmentsHtml(m.attachments)}`;
+    : `${m.body && !(m.live && m.body === m.live.title) ? `<div class="body">${md(m.body)}</div>` : ''}${pollHtml(m)}${attachmentsHtml(m.attachments)}`;
   const tchip = showTopic ? `<a class="chip topic-chip" href="${topicHref({ name: m.topic_name })}">#${esc(m.topic_name)}</a>` : '';
   const status = m.pending ? (m.failed
     ? `<div class="send-failed">Couldn't send. <button class="link-btn" data-action="retry-send" data-id="${m.id}">Try again</button> · <button class="link-btn" data-action="discard-send" data-id="${m.id}">Discard</button></div>` : '') : '';
@@ -579,7 +581,7 @@ function messageHtml(m, { compact = false, ctx = 'main', showTopic = false, unre
     ${left}
     <div class="msg-main">
       ${compact ? '' : `<div class="msg-head"><span class="name">${esc(authorName(m))}</span>${m.agent ? '' : statusMark(m.user.id)}${m.agent ? '<span class="ai-badge" title="An AI assistant, not ' + esc(m.user.name) + '">✦ AI</span>' : m.via_ai ? '<span class="ai-badge" title="Posted by an AI assistant on this person\'s behalf">✦ via AI</span>' : ''}<span class="time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at)}</span>${m.edited_at ? '<span class="edited" title="Edited ' + fullTime(m.edited_at) + '">(edited)</span>' : ''}${m.pinned ? '<span class="pin-badge" title="Pinned">📌 Pinned</span>' : ''}${tchip}</div>`}
-      ${m.urgent ? '<div class="urgent-line"><span class="urgent-badge" title="Marked urgent by the sender">🚨 URGENT</span></div>' : ''}${body}${status}${reactions}${thread}
+      ${m.urgent ? '<div class="urgent-line"><span class="urgent-badge" title="Marked urgent by the sender">🚨 URGENT</span></div>' : ''}${body}${liveHtml(m)}${status}${reactions}${thread}
     </div>${actions}</div>`;
 }
 function messageListHtml(list, opts = {}) {
@@ -645,7 +647,7 @@ async function loadChat() {
   S.unreadFrom = null;
   if (unread) { let n = 0; for (let i = S.messages.length - 1; i >= 0; i--) { if (S.messages[i].user.id !== S.me.id && ++n === unread) { S.unreadFrom = S.messages[i].id; break; } } }
   renderMessages(true);
-  const nd = $('#new-divider'); if (nd) { $('#messages').stick = false; nd.scrollIntoView({ block: 'center' }); }
+  const nd = $('#new-divider'); if (nd) { $('#messages').stick = false; nd.scrollIntoView({ block: 'center' }); holdAt('#new-divider'); }
   markRead();
   // On a phone, focusing without a tap leaves the field "focused" with no keyboard, and iOS then ignores the real tap. Leave it for the user.
   if (!matchMedia('(hover: none)').matches) $('textarea', form).focus();
@@ -670,9 +672,9 @@ function renderMessages(forceBottom = false) {
   const nearBottom = forceBottom || box.scrollHeight - box.scrollTop - box.clientHeight < 140;
   const prevTop = box.scrollTop;
   const t = currentTopic();
-  box.innerHTML = S.messages.length
+  drawList(box, S.messages.length
     ? (S.hasMore ? `<div class="load-older"><button class="btn sm" data-action="load-older">Load older messages</button></div>` : `<div class="chan-start"><div class="chan-icon">#</div><h3>Welcome to #${esc(t ? t.name : '')}</h3><p class="muted">${t && t.description ? esc(t.description) + ' · ' : ''}This is the very beginning of the topic.</p></div>`) + messageListHtml(S.messages, { unreadFrom: S.unreadFrom })
-    : `<div class="empty chan-start"><div class="chan-icon">#</div><h3>This is the start of #${esc(t ? t.name : '')}</h3><p class="muted">${t && t.description ? esc(t.description) + '<br>' : ''}Say hi, share an idea, or start a thread.</p></div>`;
+    : `<div class="empty chan-start"><div class="chan-icon">#</div><h3>This is the start of #${esc(t ? t.name : '')}</h3><p class="muted">${t && t.description ? esc(t.description) + '<br>' : ''}Say hi, share an idea, or start a thread.</p></div>`);
   decorate(box);
   box.scrollTop = prevTop; stickToBottom(box, nearBottom);
   if (nearBottom) S.newCount = 0;
@@ -916,14 +918,14 @@ async function openThread(id, flashId) {
   markThreadRead(r.root.id);
   restoreDraft($('form.composer', panel));
   renderThreadMessages(true); renderListening();
-  if (flashId) { const el = $(`#thread-msg-${flashId}`); if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); } }
+  if (flashId) { const el = $(`#thread-msg-${flashId}`); if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); holdAt(`#thread-msg-${flashId}`); } }
   if (!matchMedia('(hover: none)').matches) $('textarea', panel).focus();
 }
 function renderThreadMessages(forceBottom = false) {
   const box = $('#thread-messages'); if (!box || !S.thread) return;
   const nearBottom = forceBottom || box.scrollHeight - box.scrollTop - box.clientHeight < 140;
   const n = S.thread.replies.length;
-  box.innerHTML = messageHtml(S.thread.root, { ctx: 'thread' }) + `<div class="reply-divider">${n} ${n === 1 ? 'reply' : 'replies'}</div>` + messageListHtml(S.thread.replies, { ctx: 'thread', days: false }) + claudeTypingHtml();
+  drawList(box, messageHtml(S.thread.root, { ctx: 'thread' }) + `<div class="reply-divider">${n} ${n === 1 ? 'reply' : 'replies'}</div>` + messageListHtml(S.thread.replies, { ctx: 'thread', days: false }) + claudeTypingHtml());
   decorate(box);
   if (nearBottom) stickToBottom(box, true);
   const ta = $('textarea[data-edit]', box); if (ta) ta.focus();
@@ -1176,8 +1178,8 @@ async function loadPins(silent = false) {
   if (!silent) $('#main-body').innerHTML = `<div class="list-view" id="pins"><div class="empty">Loading…</div></div>`;
   S.pins = (await api('GET', `/api/pins${t ? `?topic=${t.id}` : ''}`)).messages;
   const box = $('#pins'); if (!box) return;
-  box.innerHTML = S.pins.length ? messageListHtml(S.pins, { ctx: 'list', showTopic: !t, noCompact: true, days: false }).replace(/class="msg /g, 'data-action="open-thread-from-list" class="msg ')
-    : `<div class="empty"><h3>Nothing pinned yet</h3>Hover a message and hit 📌 to keep decisions and key links easy to find.</div>`;
+  drawList(box, S.pins.length ? messageListHtml(S.pins, { ctx: 'list', showTopic: !t, noCompact: true, days: false }).replace(/class="msg /g, 'data-action="open-thread-from-list" class="msg ')
+    : `<div class="empty"><h3>Nothing pinned yet</h3>Hover a message and hit 📌 to keep decisions and key links easy to find.</div>`);
   decorate(box);
 }
 
@@ -1318,7 +1320,7 @@ function searchModal() {
 // Scroll to a message in the open topic and highlight it, or open its thread.
 function jumpToMessage(m) {
   if (m.parent_id) return openThread(m.parent_id, m.id).catch(fail);
-  setTimeout(() => { const el = $(`#main-msg-${m.id}`); if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.classList.add('flash'); } else openThread(m.id).catch(fail); }, 150);
+  setTimeout(() => { const el = $(`#main-msg-${m.id}`); if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.classList.add('flash'); holdAt(`#main-msg-${m.id}`); } else openThread(m.id).catch(fail); }, 150);
 }
 async function goMessage(m) {
   const t = topicById(m.topic_id);
