@@ -86,6 +86,9 @@ Send the invite link. Teammates either open it in a browser, or install the desk
 | **Topics** | Channels such as `#product` and `#launch`. Each one has its own **Chat · Notes · Ideas · Pinned** tabs. Unread badges, archive, rename. |
 | **Threads** | Reply in a side panel so the main chat stays tidy. |
 | **Messages** | Markdown with a formatting bar (⌘B, ⌘I, ⌘E, ⌘K), @mention and #topic suggestions as you type, quick reactions on hover, edit (↑ edits your last one), delete, pin, copy a link to a message. Messages appear the moment you send them (with Try again if the network drops), unsent text is kept per topic, you see who is typing, a red **New** line marks where you left off, and a button takes you back to the newest messages. |
+| **Remind me** | ⏰ in a message's menu brings it back when you can deal with it: in an hour, tomorrow morning, or any time you pick. You get a notification (and a push on iPhone), and it waits on your private **Later** page until you mark it done. |
+| **Send later** | Write a message, tap 🕒 and pick when it goes out. It is sent by the server, so your computer can be off. Edit, send now or cancel it from **Later**. |
+| **Polls** | 📊 in the message box asks the team a question with 2 to 10 choices. One tap to vote, live results, and you can end it when it's settled. |
 | **Message → Idea / Note** | 💡 turns a message into an idea card linked to its source. 📝 quotes it into a note. |
 | **Notes** | Shared Markdown docs with live autosave. If two edits clash you get a banner to resolve it. Clickable checklists. |
 | **PDF attachments** | Attach PDFs to any message with 📎 or by dropping them on the message box (up to 25 MB, 10 per message). They open in the browser's PDF viewer. The AI can read PDFs anyone attached and can attach its own, including turning a summary or report into a PDF. |
@@ -112,7 +115,7 @@ In the app, click **✦ Connect AI**. It shows ready-to-copy setup for each opti
   ```
 - **Other AI apps that only run local MCP servers:** download `loft-mcp.js`, a small bridge that just forwards to `/mcp`, so it never needs updating. Point the app at `node /full/path/to/loft-mcp.js`.
 
-**Tools:** `list_topics`, `read_topic`, `read_thread`, `get_activity`, `search`, `post_message`, `create_topic`, `list_notes`, `read_note`, `create_note`, `update_note`, `list_ideas`, `create_idea`, `update_idea`, `read_pdf`, `attach_pdf`, `get_upload_link`, `list_events`, `create_event`, `update_event`, `delete_event`, `pin_message`
+**Tools:** `list_topics`, `read_topic`, `read_thread`, `get_activity`, `search`, `post_message` (also schedules messages and starts polls), `remind_me`, `list_later`, `create_topic`, `list_notes`, `read_note`, `create_note`, `update_note`, `list_ideas`, `create_idea`, `update_idea`, `read_pdf`, `attach_pdf`, `get_upload_link`, `list_events`, `create_event`, `update_event`, `delete_event`, `pin_message`
 **Prompts:** `summarize_topic`, `catch_me_up`, `organize_ideas`, `meeting_notes`, `schedule_from_chat`
 
 **Reading PDFs:** `read_pdf` returns the text of any attached PDF, page by page, by file id (shown as `[file N]` in messages), message id or link. Long PDFs come back in parts. Scanned PDFs have no text to extract, so the AI gets the PDF itself instead, if its app supports that.

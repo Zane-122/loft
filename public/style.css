@@ -50,7 +50,7 @@ kbd { font: 11px ui-monospace, monospace; padding: 1px 5px; border-radius: 4px; 
 .btn.sm { padding: 4px 9px; font-size: 13px; }
 .icon-btn { border: 0; background: transparent; border-radius: 6px; width: 26px; height: 26px; display: inline-grid; place-items: center; color: inherit; }
 .icon-btn:hover { background: var(--bg-hover); }
-.field, input[type=text], input:not([type]), textarea, select {
+.field, input[type=text], input[type=datetime-local], input:not([type]), textarea, select {
   width: 100%; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--bg); outline: none;
 }
 input:focus, textarea:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
@@ -1316,3 +1316,44 @@ html[data-theme="highcontrast"] .btn, html[data-theme="highcontrast"] .msg, html
 .md-drawing > pre { border-top: 1px solid var(--line) !important; background: var(--code-bg) !important; padding: 10px; font-size: 12px; text-align: left; }
 .md-src-btn { position: absolute; top: 6px; right: 6px; font: 600 11px ui-monospace, monospace; padding: 3px 7px; border-radius: 6px; border: 1px solid rgba(0,0,0,.12); background: rgba(255,255,255,.85); color: #666; cursor: pointer; opacity: .55; }
 .md-src-btn:hover, .md-src-btn.on { opacity: 1; }
+
+/* ---------- Later (reminders, scheduled messages) and polls ---------- */
+.side-link[hidden], .later-btn[hidden] { display: none !important; }
+.composer-bar .poll-btn, .composer-bar .later-btn { width: 28px; height: 28px; font-size: 13.5px; }
+.composer-bar .later-btn { margin: 0 4px; font-size: 15px; }
+.time-list { display: grid; gap: 2px; margin: 0 -8px; }
+.time-list button { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px; border: 0; border-radius: 9px; background: none; text-align: left; font-size: 14px; }
+.time-list button:hover { background: var(--bg-hover); }
+.time-list b { font-weight: 550; } .time-list .muted { font-size: 13px; }
+.time-custom { display: flex; gap: 8px; border-top: 1px solid var(--line); padding-top: 14px; }
+.time-custom input { flex: 1; min-width: 0; } .time-custom .btn { white-space: nowrap; }
+.later-head { font-size: 12.5px; font-weight: 650; color: var(--muted); padding: 10px 4px 8px; }
+.later-item.sched { cursor: default; } .later-item.sched:hover { border-color: var(--line); }
+.later-item.due { border-color: var(--accent); }
+.later-item.failed { border-color: var(--danger); } .later-error { color: var(--danger); font-size: 13px; margin-top: 4px; }
+.later-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.poll { display: grid; gap: 6px; margin: 6px 0 4px; max-width: 460px; }
+.poll-opt { position: relative; display: flex; align-items: center; gap: 9px; min-height: 38px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text); text-align: left; overflow: hidden; font-size: 14px; }
+.poll-opt:not(:disabled):hover, .poll-opt.mine, .poll-opt.won { border-color: var(--accent); }
+.poll-opt:disabled { cursor: default; opacity: 1; }
+.poll-opt > :not(.poll-bar) { position: relative; }
+.poll-bar { position: absolute; inset: 0 auto 0 0; background: var(--accent-soft); transition: width .25s; }
+.poll-check { flex: none; width: 18px; height: 18px; border: 1.5px solid var(--muted); border-radius: 50%; display: grid; place-items: center; font-size: 11px; line-height: 1; }
+.poll-check.sq { border-radius: 5px; }
+.poll-opt.mine .poll-check { background: var(--accent); border-color: var(--accent); color: #fff; }
+.poll.closed .poll-check { display: none; }
+.poll-text { flex: 1; min-width: 0; overflow-wrap: anywhere; } .poll-opt.won .poll-text { font-weight: 650; }
+.poll-who { display: flex; gap: 2px; flex: none; } .poll-n { min-width: 10px; text-align: right; font-size: 13px; }
+.poll-foot { font-size: 12px; color: var(--muted); }
+.poll-ins { display: grid; gap: 8px; }
+.modal .check-row { display: flex; flex-direction: row; align-items: center; gap: 8px; } .modal .check-row input { width: auto; }
+@media (max-width: 720px) {
+  .composer-bar .poll-btn, .composer-bar .later-btn { display: none; grid-row: 3; grid-column: 2; width: 36px; height: 34px; align-self: center; justify-self: start; font-size: 17px; }
+  .composer-bar .poll-btn { margin: 0 0 0 80px; } .composer-bar .later-btn { margin: 0 0 0 120px; }
+  .composer-box:focus-within :is(.poll-btn, .later-btn), .composer-box:has(textarea:not(:placeholder-shown)) :is(.poll-btn, .later-btn) { display: grid; }
+  .time-list button { padding: 13px 10px; font-size: 16px; }
+  .poll-opt { min-height: 44px; font-size: 15px; }
+  .later-actions .btn { min-height: 38px; }
+}
+
+@media (max-width: 720px) { .toast { width: max-content; max-width: calc(100vw - 24px); bottom: calc(150px + env(safe-area-inset-bottom)); } }

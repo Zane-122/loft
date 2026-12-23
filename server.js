@@ -168,6 +168,46 @@ db.exec(`CREATE TABLE IF NOT EXISTS ai_clients (
 if (!hasColumn('files', 'mime')) db.exec('ALTER TABLE files ADD COLUMN mime TEXT'); // null = an old PDF upload
 if (!hasColumn('files', 'text')) db.exec('ALTER TABLE files ADD COLUMN text TEXT'); // cached page texts (JSON array)
 
+// Personal "Later" (reminders + messages waiting to be sent) and polls.
+db.exec(`CREATE TABLE IF NOT EXISTS reminders (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  remind_at INTEGER NOT NULL,
+  fired INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  UNIQUE (user_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(fired, remind_at);
+CREATE TABLE IF NOT EXISTS scheduled (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  parent_id INTEGER,
+  parent_at INTEGER,
+  body TEXT NOT NULL,
+  urgent INTEGER NOT NULL DEFAULT 0,
+  attachment_ids TEXT NOT NULL DEFAULT '[]',
+  via_ai INTEGER NOT NULL DEFAULT 0,
+  agent TEXT,
+  send_at INTEGER NOT NULL,
+  error TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS polls (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  options TEXT NOT NULL,
+  multi INTEGER NOT NULL DEFAULT 0,
+  closed INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS poll_votes (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  option INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (message_id, user_id, option)
+);`);
+
 const now = () => Date.now();
 const q = (sql) => db.prepare(sql);
 
@@ -267,6 +307,13 @@ function hydrateMessages(rows) {
     WHERE parent_id IN (${ph}) GROUP BY parent_id`).all(...ids);
   const rmap = new Map(replies.map((r) => [r.parent_id, r]));
   const files = q(`SELECT * FROM files WHERE message_id IN (${ph}) ORDER BY id`).all(...ids);
+  const polls = new Map(q(`SELECT * FROM polls WHERE message_id IN (${ph})`).all(...ids).map((p) => [p.message_id, p]));
+  const votes = polls.size ? q(`SELECT v.message_id, v.option, v.user_id, u.name, u.color FROM poll_votes v JOIN users u ON u.id = v.user_id
+    WHERE v.message_id IN (${ph}) ORDER BY v.created_at, v.user_id`).all(...ids) : [];
+  const pollOut = (p) => p && {
+    multi: !!p.multi, closed: !!p.closed, voters: new Set(votes.filter((v) => v.message_id === p.message_id).map((v) => v.user_id)).size,
+    options: JSON.parse(p.options).map((text, i) => ({ text, votes: votes.filter((v) => v.message_id === p.message_id && v.option === i).map((v) => ({ id: v.user_id, name: v.name, color: v.color })) })),
+  };
   // Who replied in each thread (most recent first), for the avatars on the thread link.
   const repliers = new Map();
   for (const x of q(`SELECT m.parent_id, u.id, u.name, u.color, MAX(m.id) AS last FROM messages m JOIN users u ON u.id = m.user_id
@@ -289,6 +336,7 @@ function hydrateMessages(rows) {
       created_at: r.created_at, edited_at: r.edited_at,
       reply_count: rep ? rep.c : 0, last_reply_at: rep ? rep.last : null, reply_users: (repliers.get(r.id) || []).slice(0, 5), reactions,
       attachments: files.filter((f) => f.message_id === r.id).map(fileOut),
+      poll: pollOut(polls.get(r.id)) || null,
     };
   });
 }
@@ -356,6 +404,11 @@ const clients = new Set();
 function broadcast(type, data) {
   const payload = `data: ${JSON.stringify({ type, ...data })}\n\n`;
   for (const c of clients) c.res.write(payload);
+}
+// Only this person's own windows and devices (reminders and scheduled messages are private).
+function sendToUser(userId, type, data = {}) {
+  const payload = `data: ${JSON.stringify({ type, ...data })}\n\n`;
+  for (const c of clients) if (c.userId === userId) c.res.write(payload);
 }
 const onlineIds = () => [...new Set([...clients].map((c) => c.userId))];
 setInterval(() => broadcast('ping', {}), 25_000).unref();
@@ -475,37 +528,176 @@ route('GET', '/api/topics/:topic/messages', ({ params, query }) => {
   return { topic: topicOut(t.id), messages, has_more: rows.length === limit };
 });
 
-route('POST', '/api/topics/:topic/messages', ({ req, params, user, body, viaAi }) => {
-  const t = resolveTopic(params.topic);
-  const attachIds = Array.isArray(body.attachment_ids) ? [...new Set(body.attachment_ids.map(Number))].slice(0, 10) : [];
-  const attach = attachIds.map((fid) => {
+// Checks a message before it is stored, now or later. Returns the thread it belongs to and its files.
+function checkMessage({ user, topic, parentRef, attachmentIds }) {
+  const attach = attachmentIds.map((fid) => {
     const f = q('SELECT * FROM files WHERE id = ?').get(fid);
     if (!f || f.created_by !== user.id) fail(404, `File not found: ${fid}`);
     if (f.message_id) fail(400, `File ${fid} is already attached to a message`);
     return f;
   });
-  const text = str(body.body, 10000, 'body', { required: !attach.length }) || '';
   let parentId = null;
-  if (body.parent_id != null) {
-    const p = q('SELECT id, topic_id, parent_id FROM messages WHERE id = ?').get(Number(body.parent_id));
-    if (!p) fail(404, `Thread not found: ${body.parent_id}`);
+  if (parentRef != null) {
+    const p = q('SELECT id, topic_id, parent_id FROM messages WHERE id = ?').get(Number(parentRef));
+    if (!p) fail(404, `Thread not found: ${parentRef}`);
     parentId = p.parent_id || p.id; // replying to a reply goes into the same thread
-    const root = q('SELECT topic_id FROM messages WHERE id = ?').get(parentId);
-    if (root.topic_id !== t.id) fail(400, 'That thread belongs to another topic');
+    if (p.topic_id !== topic.id) fail(400, 'That thread belongs to another topic');
   }
-  const urgent = body.urgent === true ? 1 : 0;
-  // Which AI wrote it ("Claude", "Chat"), shown as "<name>'s Claude". Only AI posts can carry one.
-  const agentHdr = String(req.headers['x-loft-agent'] || '').trim();
-  const agent = viaAi && /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,23}$/.test(agentHdr) ? agentHdr : null;
+  return { attach, parentId };
+}
+function createMessage({ user, topic, parentId, text, urgent, attach, viaAi, agent, poll }) {
   const id = q('INSERT INTO messages (topic_id, parent_id, user_id, body, via_ai, agent, urgent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(t.id, parentId, user.id, text, viaAi ? 1 : 0, agent, urgent, now()).lastInsertRowid;
+    .run(topic.id, parentId, user.id, text, viaAi ? 1 : 0, agent, urgent ? 1 : 0, now()).lastInsertRowid;
   for (const f of attach) q('UPDATE files SET message_id = ? WHERE id = ?').run(id, f.id);
+  if (poll) q('INSERT INTO polls (message_id, options, multi) VALUES (?, ?, ?)').run(id, JSON.stringify(poll.options), poll.multi ? 1 : 0);
   const message = getMessage(id);
   broadcast('message.created', { message });
   if (parentId) broadcast('message.updated', { message: getMessage(parentId) });
   pushForMessage(message).catch((e) => console.error('[push]', e.message));
+  return message;
+}
+const attachmentIdsOf = (body) => Array.isArray(body.attachment_ids) ? [...new Set(body.attachment_ids.map(Number))].slice(0, 10) : [];
+// Which AI wrote it ("Claude", "Chat"), shown as "<name>'s Claude". Only AI posts can carry one.
+const agentOf = (req, viaAi) => { const h = String(req.headers['x-loft-agent'] || '').trim(); return viaAi && /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,23}$/.test(h) ? h : null; };
+function pollFrom(p) {
+  if (p == null) return null;
+  if (!Array.isArray(p.options)) fail(400, 'A poll needs a list of options');
+  const options = p.options.map((o) => str(o, 120, 'option')).filter(Boolean);
+  if (options.length < 2 || options.length > 10) fail(400, 'A poll needs 2 to 10 options');
+  if (new Set(options.map((o) => o.toLowerCase())).size !== options.length) fail(400, 'Two poll options are the same');
+  return { options, multi: p.multi === true };
+}
+route('POST', '/api/topics/:topic/messages', ({ req, params, user, body, viaAi }) => {
+  const topic = resolveTopic(params.topic);
+  const { attach, parentId } = checkMessage({ user, topic, parentRef: body.parent_id, attachmentIds: attachmentIdsOf(body) });
+  const poll = pollFrom(body.poll);
+  const text = str(body.body, 10000, 'body', { required: !attach.length || !!poll }) || '';
+  return { message: createMessage({ user, topic, parentId, text, urgent: body.urgent === true, attach, viaAi, agent: agentOf(req, viaAi), poll }) };
+});
+route('POST', '/api/messages/:id/vote', ({ params, user, body, viaAi }) => {
+  if (viaAi) fail(403, 'Only people can vote in a poll');
+  const m = getMessage(params.id);
+  if (!m.poll) fail(400, 'That message is not a poll');
+  if (m.poll.closed) fail(400, 'This poll has ended');
+  const i = body.option;
+  if (!Number.isInteger(i) || !m.poll.options[i]) fail(400, 'No such option');
+  const had = m.poll.options[i].votes.some((v) => v.id === user.id);
+  if (had) q('DELETE FROM poll_votes WHERE message_id = ? AND user_id = ? AND option = ?').run(m.id, user.id, i);
+  else {
+    if (!m.poll.multi) q('DELETE FROM poll_votes WHERE message_id = ? AND user_id = ?').run(m.id, user.id);
+    q('INSERT INTO poll_votes (message_id, user_id, option, created_at) VALUES (?, ?, ?, ?)').run(m.id, user.id, i, now());
+  }
+  const message = getMessage(m.id);
+  broadcast('message.updated', { message });
   return { message };
 });
+route('POST', '/api/messages/:id/poll/close', ({ params, user, body }) => {
+  const m = getMessage(params.id);
+  if (!m.poll) fail(400, 'That message is not a poll');
+  if (m.user.id !== user.id) fail(403, 'Only the person who started the poll can end it');
+  q('UPDATE polls SET closed = ? WHERE message_id = ?').run(body.closed === false ? 0 : 1, m.id);
+  const message = getMessage(m.id);
+  broadcast('message.updated', { message });
+  return { message };
+});
+
+// ---- Later: private reminders, and messages waiting to be sent ----
+function futureTime(v, field) {
+  const t = typeof v === 'number' ? v : Date.parse(v);
+  if (!Number.isFinite(t)) fail(400, `${field} must be a date and time`);
+  if (t <= now()) fail(400, 'That time has already passed');
+  if (t > now() + 366 * 86_400_000) fail(400, 'Pick a time within the next year');
+  return Math.round(t);
+}
+// A deleted message's id can be used again by a newer one, so a waiting reply also remembers when its thread began.
+const threadStart = (id) => (q('SELECT created_at FROM messages WHERE id = ?').get(id) || {}).created_at ?? null;
+const schedOut = (r) => {
+  return { id: r.id, topic_id: r.topic_id, topic_name: q('SELECT name FROM topics WHERE id = ?').get(r.topic_id).name, parent_id: r.parent_id,
+    body: r.body, urgent: !!r.urgent, attachments: JSON.parse(r.attachment_ids).length, via_ai: !!r.via_ai, send_at: r.send_at, error: r.error };
+};
+function laterFor(user) {
+  const rows = q('SELECT * FROM reminders WHERE user_id = ? ORDER BY remind_at, id').all(user.id);
+  const msgs = new Map(rows.length ? hydrateMessages(q(`${MSG_SELECT} WHERE m.id IN (${rows.map(() => '?').join(',')})`).all(...rows.map((r) => r.message_id))).map((m) => [m.id, m]) : []);
+  const reminders = rows.map((r) => ({ id: r.id, remind_at: r.remind_at, due: !!r.fired, message: msgs.get(r.message_id) }));
+  return { reminders, scheduled: q('SELECT * FROM scheduled WHERE user_id = ? ORDER BY send_at, id').all(user.id).map(schedOut), due: reminders.filter((r) => r.due).length };
+}
+route('GET', '/api/later', ({ user }) => laterFor(user));
+route('POST', '/api/reminders', ({ user, body }) => {
+  const m = getMessage(body.message_id);
+  const at = futureTime(body.at, 'at');
+  q(`INSERT INTO reminders (user_id, message_id, remind_at, created_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(user_id, message_id) DO UPDATE SET remind_at = excluded.remind_at, fired = 0`).run(user.id, m.id, at, now());
+  sendToUser(user.id, 'later.changed');
+  return { reminder: { message_id: m.id, remind_at: at } };
+});
+route('DELETE', '/api/reminders/:id', ({ params, user }) => {
+  if (!q('DELETE FROM reminders WHERE id = ? AND user_id = ?').run(Number(params.id), user.id).changes) fail(404, 'Reminder not found');
+  sendToUser(user.id, 'later.changed');
+  return { ok: true };
+});
+const mySched = (id, user) => q('SELECT * FROM scheduled WHERE id = ? AND user_id = ?').get(Number(id), user.id) || fail(404, 'Scheduled message not found');
+route('POST', '/api/topics/:topic/schedule', ({ req, params, user, body, viaAi }) => {
+  const topic = resolveTopic(params.topic);
+  const ids = attachmentIdsOf(body);
+  const { parentId } = checkMessage({ user, topic, parentRef: body.parent_id, attachmentIds: ids });
+  const text = str(body.body, 10000, 'body', { required: !ids.length }) || '';
+  const at = futureTime(body.at, 'at');
+  if (q('SELECT COUNT(*) c FROM scheduled WHERE user_id = ?').get(user.id).c >= 100) fail(400, 'You already have 100 messages waiting to be sent');
+  const id = q('INSERT INTO scheduled (user_id, topic_id, parent_id, parent_at, body, urgent, attachment_ids, via_ai, agent, send_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(user.id, topic.id, parentId, parentId ? threadStart(parentId) : null, text, body.urgent === true ? 1 : 0, JSON.stringify(ids), viaAi ? 1 : 0, agentOf(req, viaAi), at, now()).lastInsertRowid;
+  sendToUser(user.id, 'later.changed');
+  return { scheduled: schedOut(mySched(id, user)) };
+});
+route('PATCH', '/api/scheduled/:id', ({ params, user, body }) => {
+  const r = mySched(params.id, user);
+  const text = body.body != null ? str(body.body, 10000, 'body', { required: r.attachment_ids === '[]' }) : r.body;
+  const at = body.at != null ? futureTime(body.at, 'at') : r.send_at;
+  q('UPDATE scheduled SET body = ?, send_at = ?, error = CASE WHEN ? THEN NULL ELSE error END WHERE id = ?').run(text, at, body.at != null ? 1 : 0, r.id);
+  sendToUser(user.id, 'later.changed');
+  return { scheduled: schedOut(mySched(r.id, user)) };
+});
+route('DELETE', '/api/scheduled/:id', ({ params, user }) => {
+  const r = mySched(params.id, user);
+  q('DELETE FROM scheduled WHERE id = ?').run(r.id);
+  sendToUser(user.id, 'later.changed');
+  return { ok: true };
+});
+// Posts a waiting message. It leaves the queue in the same transaction, so it can never go out twice.
+function sendScheduled(r) {
+  const user = q('SELECT * FROM users WHERE id = ?').get(r.user_id);
+  const topic = q('SELECT * FROM topics WHERE id = ?').get(r.topic_id);
+  if (r.parent_id && threadStart(r.parent_id) !== r.parent_at) fail(404, 'the thread was deleted');
+  const { attach, parentId } = checkMessage({ user, topic, parentRef: r.parent_id, attachmentIds: JSON.parse(r.attachment_ids) });
+  db.exec('BEGIN');
+  let message;
+  try {
+    q('DELETE FROM scheduled WHERE id = ?').run(r.id);
+    message = createMessage({ user, topic, parentId, text: r.body, urgent: !!r.urgent, attach, viaAi: !!r.via_ai, agent: r.agent });
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  sendToUser(user.id, 'later.changed');
+  return message;
+}
+route('POST', '/api/scheduled/:id/send', ({ params, user }) => ({ message: sendScheduled(mySched(params.id, user)) }));
+function runLater() {
+  for (const r of q('SELECT * FROM scheduled WHERE send_at <= ? AND error IS NULL ORDER BY send_at, id').all(now())) {
+    try { sendScheduled(r); } catch (e) {
+      console.error('[later] could not send', r.id, e.message);
+      q('UPDATE scheduled SET error = ? WHERE id = ?').run(e instanceof HttpError ? e.message : 'Something went wrong', r.id);
+      sendToUser(r.user_id, 'later.changed');
+    }
+  }
+  for (const r of q('SELECT * FROM reminders WHERE fired = 0 AND remind_at <= ? ORDER BY remind_at, id').all(now())) {
+    q('UPDATE reminders SET fired = 1 WHERE id = ?').run(r.id);
+    const message = getMessage(r.message_id);
+    sendToUser(r.user_id, 'reminder.due', { reminder: { id: r.id, message } });
+    if (apns.configured) pushTo(r.user_id, {
+      aps: { alert: { title: '⏰ Reminder', subtitle: `${message.agent ? `${message.user.name}'s ${message.agent}` : message.user.name} in #${message.topic_name}`, body: pushText(message.body).slice(0, 160) || 'A message you saved for later' }, sound: 'default', 'thread-id': 'reminders' },
+      url: `#/m/${message.id}`,
+    }).catch((e) => console.error('[push]', e.message));
+  }
+}
+setInterval(() => { try { runLater(); } catch (e) { console.error('[later]', e); } }, 5000).unref();
 
 route('GET', '/api/messages/:id', ({ params }) => ({ message: getMessage(params.id) }));
 route('GET', '/api/messages/:id/thread', ({ params }) => {
@@ -662,7 +854,7 @@ route('POST', '/api/admin/clear-messages', ({ user, body, viaAi }) => {
   for (const f of q('SELECT * FROM files').all()) removeFile(f);
   const n = q('SELECT COUNT(*) c FROM messages').get().c;
   q('DELETE FROM messages').run();
-  for (const t of ['notes', 'ideas', 'idea_votes', 'cal_events', 'map_edges', 'map_scanned', 'map_nodes', 'map_meta']) q(`DELETE FROM ${t}`).run();
+  for (const t of ['notes', 'ideas', 'idea_votes', 'cal_events', 'map_edges', 'map_scanned', 'map_nodes', 'map_meta', 'scheduled']) q(`DELETE FROM ${t}`).run();
   q('DELETE FROM reads').run(); q('DELETE FROM thread_reads').run(); q('DELETE FROM new_state').run();
   broadcast('messages.cleared', {});
   return { ok: true, deleted: n };
@@ -1124,7 +1316,8 @@ const uploadLinks = new Map(); // one-time token -> { userId, viaAi, filename, e
 setInterval(() => {
   const t = now();
   for (const [k, v] of uploadLinks) if (v.expires < t) uploadLinks.delete(k);
-  for (const f of q('SELECT id, key FROM files WHERE message_id IS NULL AND created_at < ?').all(t - 86_400_000)) removeFile(f);
+  for (const f of q(`SELECT id, key FROM files WHERE message_id IS NULL AND created_at < ?
+    AND id NOT IN (SELECT j.value FROM scheduled s, json_each(s.attachment_ids) j)`).all(t - 86_400_000)) removeFile(f);
 }, 3_600_000).unref();
 
 route('POST', '/api/files', async ({ req, query, user, viaAi }) => { const buf = await readRaw(req, FILE_MAX); return { file: viaAi ? storePdf(buf, query.get('name'), user, viaAi) : storeAnyFile(buf, query.get('name'), user, viaAi) }; }, { raw: true });

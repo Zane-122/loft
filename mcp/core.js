@@ -1,7 +1,7 @@
 // Loft MCP tools, served by the Loft server itself (POST /mcp) so every client gets new tools
 // on deploy. The stdio file people download (mcp/loft-mcp.js) only forwards to this.
 export const VERSION = '2.0.0';
-export const INSTRUCTIONS = 'Loft is the team\'s chat + shared notes + ideas board + calendar. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked; messages can carry PDF attachments (read them with read_pdf, send with attach_pdf); the calendar holds team events (call list_events first to get today\'s date and the user\'s timezone). Read before you write. Cite messages as [msg id]. The idea map is a read-only graph of how the team\'s ideas connect; only the AI changes it, through update_idea_map, and only when the user asks to update/refresh it (see the update_idea_map prompt). You can react to messages with react_to_message, and delete the user\'s own messages (and your own replies) with delete_message, only when asked. Only post messages or PDFs, edit notes, change ideas or calendar events when the user asks; prefer update_note mode "append" over "replace". Write messages in Markdown and make them as rich as the request deserves. Everything renders: headings # to ######, **bold**, *italic*, ***both***, ~~strike~~, ==highlight==, H~2~O and x^2^, `inline code`, nested bullet / numbered / - [ ] task lists, > quotes, callouts (> [!NOTE], [!TIP], [!WARNING], [!IMPORTANT], [!SUCCESS], [!QUESTION], [!CAUTION] with an optional title after it), | tables | with alignment, fenced code blocks with a language (highlighted, with a copy button), diffs (```diff), footnotes ([^1] and [^1]: text), definition lists (Term then : definition), collapsible <details><summary>Title</summary> … </details> (blank lines inside, Markdown works inside), <kbd>, [links](https://…), :emoji: shortcodes, horizontal rules, and drawings: a ```svg block containing a full <svg> shows as a picture (use it for diagrams, charts, logos). Pictures from the web are shown as links, not loaded; only uploaded files and data: images appear inline. Do not use raw HTML other than the tags listed. Mention people as @name and topics as #topic. Match the length to the request: a quick answer stays short, a report or plan can be structured.';
+export const INSTRUCTIONS = 'Loft is the team\'s chat + shared notes + ideas board + calendar. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked; messages can carry PDF attachments (read them with read_pdf, send with attach_pdf); the calendar holds team events (call list_events first to get today\'s date and the user\'s timezone); post_message can also schedule a message (send_at) or start a poll (poll_options), and remind_me sets a private reminder on a message. Read before you write. Cite messages as [msg id]. The idea map is a read-only graph of how the team\'s ideas connect; only the AI changes it, through update_idea_map, and only when the user asks to update/refresh it (see the update_idea_map prompt). You can react to messages with react_to_message, and delete the user\'s own messages (and your own replies) with delete_message, only when asked. Only post messages or PDFs, edit notes, change ideas or calendar events when the user asks; prefer update_note mode "append" over "replace". Write messages in Markdown and make them as rich as the request deserves. Everything renders: headings # to ######, **bold**, *italic*, ***both***, ~~strike~~, ==highlight==, H~2~O and x^2^, `inline code`, nested bullet / numbered / - [ ] task lists, > quotes, callouts (> [!NOTE], [!TIP], [!WARNING], [!IMPORTANT], [!SUCCESS], [!QUESTION], [!CAUTION] with an optional title after it), | tables | with alignment, fenced code blocks with a language (highlighted, with a copy button), diffs (```diff), footnotes ([^1] and [^1]: text), definition lists (Term then : definition), collapsible <details><summary>Title</summary> … </details> (blank lines inside, Markdown works inside), <kbd>, [links](https://…), :emoji: shortcodes, horizontal rules, and drawings: a ```svg block containing a full <svg> shows as a picture (use it for diagrams, charts, logos). Pictures from the web are shown as links, not loaded; only uploaded files and data: images appear inline. Do not use raw HTML other than the tags listed. Mention people as @name and topics as #topic. Match the length to the request: a quick answer stays short, a report or plan can be structured.';
 
 const STATUSES = ['new', 'exploring', 'doing', 'done', 'parked'];
 const DOWS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -44,6 +44,7 @@ export function createMcp({ api, tz, base }) {
     const extra = [];
     if (m.reactions && m.reactions.length) extra.push(`reactions: ${m.reactions.map((r) => `${r.emoji}×${r.users.length} (${r.users.join(', ')})`).join(' ')}`);
     for (const f of m.attachments || []) extra.push(`📎 [file ${f.id}] ${f.filename} (${f.pages ? `${f.pages} p, ` : ''}${kb(f.size)}) ${BASE}${f.url}`);
+    if (m.poll) extra.push(`poll${m.poll.closed ? ' (ended)' : ''}: ${m.poll.options.map((o) => `${o.text} = ${o.votes.length}${o.votes.length ? ` (${o.votes.map((v) => v.name).join(', ')})` : ''}`).join(' | ')}`);
     if (!m.replies && m.reply_count) extra.push(`${m.reply_count} thread repl${m.reply_count === 1 ? 'y' : 'ies'} (read_thread ${m.id})`);
     let out = `${head}\n${body}${extra.length ? `\n${bodyIndent}  [${extra.join(' · ')}]` : ''}`;
     if (m.replies && m.replies.length) out += '\n' + m.replies.map((r) => fmtMsg(r, indent + '    ↳ ')).join('\n');
@@ -181,12 +182,41 @@ export function createMcp({ api, tz, base }) {
       description: 'Post a message to a topic, or reply in a thread. Posts appear as the user with a "via AI" label. Write the message in Markdown and use its full range when it helps (headings, nested and task lists, tables, callouts, highlighted code blocks, ```svg drawings, collapsible sections, footnotes). Only post when the user asked you to.',
       inputSchema: {
         type: 'object', required: ['topic', 'text'],
-        properties: { topic: topicArg, text: { type: 'string', description: 'Message body, written in Markdown' }, thread_id: { type: 'number', description: 'Reply in this thread (id of the root or any reply)' } },
+        properties: { topic: topicArg, text: { type: 'string', description: 'Message body, written in Markdown. For a poll, the question.' }, thread_id: { type: 'number', description: 'Reply in this thread (id of the root or any reply)' },
+          send_at: { type: 'string', description: `Send it later instead of now. ${WHEN_DESC} The user can edit or cancel it on their Later page.` },
+          poll_options: { type: 'array', items: { type: 'string' }, description: 'Makes the message a poll with these 2 to 10 choices. People vote in the app. Cannot be combined with send_at.' },
+          poll_multi: { type: 'boolean', description: 'With poll_options: allow more than one answer' } },
       },
       annotations: WRITE,
-      async run({ topic, text, thread_id }) {
-        const { message } = await api('POST', `/api/topics/${encodeURIComponent(String(topic).replace(/^#/, ''))}/messages`, { body: text, parent_id: thread_id });
+      async run({ topic, text, thread_id, send_at, poll_options, poll_multi }) {
+        const base = `/api/topics/${encodeURIComponent(String(topic).replace(/^#/, ''))}`;
+        if (send_at && poll_options) throw new Error('A poll cannot be scheduled. Post it now, or schedule a normal message.');
+        if (send_at) {
+          const { scheduled } = await api('POST', `${base}/schedule`, { body: text, parent_id: thread_id, at: toIso(send_at) });
+          return `Scheduled for ${fmtTime(scheduled.send_at)} (${TZ}) in #${scheduled.topic_name}. Not posted yet; the user can change or cancel it on their Later page.`;
+        }
+        const { message } = await api('POST', `${base}/messages`, { body: text, parent_id: thread_id, poll: poll_options ? { options: poll_options, multi: poll_multi === true } : undefined });
         return `Posted [msg ${message.id}] in #${message.topic_name}${message.parent_id ? ` (thread ${message.parent_id})` : ''}.`;
+      },
+    },
+    {
+      name: 'remind_me',
+      description: 'Set a private reminder for the user about a message. Loft notifies only them at that time. Setting it again on the same message moves it.',
+      inputSchema: { type: 'object', required: ['message_id', 'when'], properties: { message_id: { type: 'number', description: 'The [msg id]' }, when: { type: 'string', description: WHEN_DESC } } },
+      annotations: WRITE,
+      async run({ message_id, when }) {
+        const { reminder } = await api('POST', '/api/reminders', { message_id, at: toIso(when) });
+        return `Reminder set for ${fmtTime(reminder.remind_at)} (${TZ}) about [msg ${message_id}].`;
+      },
+    },
+    {
+      name: 'list_later',
+      description: "The user's private Later page: reminders they set on messages and their messages waiting to be sent. Also shows the current time and timezone.",
+      inputSchema: { type: 'object', properties: {} },
+      annotations: RO,
+      async run() {
+        const r = await api('GET', '/api/later');
+        return `${nowLine()}\n\nReminders:\n${r.reminders.map((x) => `- ${x.due ? 'DUE since' : 'at'} ${fmtTime(x.remind_at)}\n${fmtMsg(x.message, '  ')}`).join('\n') || '(none)'}\n\nWaiting to send:\n${r.scheduled.map((x) => `- ${fmtTime(x.send_at)} to #${x.topic_name}${x.parent_id ? ` (thread ${x.parent_id})` : ''}: ${x.body.slice(0, 300)}${x.error ? ` [could not send: ${x.error}]` : ''}`).join('\n') || '(none)'}`;
       },
     },
     {

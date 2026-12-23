@@ -118,7 +118,7 @@ async function startApp() {
     else setTimeout(notifyModal, 1500);
   }
   window.addEventListener('hashchange', onRoute);
-  refreshNewCount();
+  refreshNewCount(); refreshLater();
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { syncCurrentChat(); refreshTopics(); markRead(); } });
   onRoute();
   refreshAiStatus(); refreshAgents();
@@ -236,7 +236,7 @@ function connectEvents(reconnecting = false) {
   const es = new EventSource(`/api/events?token=${encodeURIComponent(S.token)}`);
   S.eventSource = es;
   S.eventLastSeen = Date.now();
-  es.onopen = () => { S.eventLastSeen = Date.now(); if (opened || reconnecting) { refreshTopics(); reloadView(); } opened = true; };
+  es.onopen = () => { S.eventLastSeen = Date.now(); if (opened || reconnecting) { refreshTopics(); refreshLater(); reloadView(); } opened = true; };
   es.onmessage = (e) => { S.eventLastSeen = Date.now(); try { handleEvent(JSON.parse(e.data)); } catch (err) { console.error(err); } };
 }
 setInterval(() => { if (S.eventSource && Date.now() - S.eventLastSeen > 70_000) connectEvents(true); }, 20_000);
@@ -259,7 +259,7 @@ function handleEvent(ev) {
     case 'typing': if (ev.user_id !== S.me.id) showTyping(ev); break;
     case 'ai.connected': if (ev.user_id === S.me.id) { refreshAiStatus(); toast(`✦ ${ev.client.label} is connected to Loft`); } break;
     case 'user.joined': if (!S.users.some((u) => u.id === ev.user.id)) S.users.push(ev.user); renderTeam(); break;
-    case 'messages.cleared': S.messages = []; closeThread(); refreshTopics(); refreshNewCount(); reloadView(); toast('The workspace content was wiped'); break;
+    case 'messages.cleared': S.messages = []; closeThread(); refreshTopics(); refreshNewCount(); refreshLater(); reloadView(); toast('The workspace content was wiped'); break;
     case 'user.updated': {
       const i = S.users.findIndex((u) => u.id === ev.user.id); if (i >= 0) S.users[i] = ev.user; else S.users.push(ev.user);
       if (S.me && S.me.id === ev.user.id) S.me = ev.user;
@@ -268,6 +268,8 @@ function handleEvent(ev) {
       if (S.messages) renderMessages(); break;
     }
     case 'topic.changed': refreshTopics(); break;
+    case 'later.changed': refreshLater(); break;
+    case 'reminder.due': if (!document.body.classList.contains('thread-window')) reminderDue(ev); break;
     case 'message.created': {
       const m = ev.message;
       if (!document.body.classList.contains('thread-window')) maybeNotify(m);
@@ -335,7 +337,7 @@ function handleEvent(ev) {
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
   if (parts[0] === 't' && parts[1]) return { topic: parts[1].toLowerCase(), tab: parts[2] || 'chat', noteId: parts[3] ? Number(parts[3]) : null };
-  if (['new', 'notes', 'ideas', 'pins', 'calendar', 'map'].includes(parts[0])) return { topic: null, tab: parts[0], noteId: parts[1] ? Number(parts[1]) : null };
+  if (['new', 'later', 'notes', 'ideas', 'pins', 'calendar', 'map'].includes(parts[0])) return { topic: null, tab: parts[0], noteId: parts[1] ? Number(parts[1]) : null };
   return null;
 }
 const EVERYONE = ['everyone', 'channel', 'here'];
@@ -373,10 +375,11 @@ async function onRoute() {
   $('#app').classList.remove('drawer');
   const sameView = prev.topicId === S.route.topicId && prev.tab === r.tab;
   renderSidebar(); renderHeader(); renderTabbar();
-  if (r.tab !== 'chat' && r.tab !== 'pins' && r.tab !== 'new' && S.thread) closeThread();
+  if (r.tab !== 'chat' && r.tab !== 'pins' && r.tab !== 'new' && r.tab !== 'later' && S.thread) closeThread();
   try {
     if (r.tab === 'chat') { if (!sameView) await loadChat(); }
     else if (r.tab === 'new') { if (!sameView) await loadNew(); }
+    else if (r.tab === 'later') { if (!sameView) await loadLater(); }
     else if (r.tab === 'notes') { if (!sameView) await loadNotes(); selectNote(r.noteId); }
     else if (r.tab === 'ideas') { if (!sameView) await loadIdeas(); }
     else if (r.tab === 'pins') { if (!sameView) await loadPins(); }
@@ -452,6 +455,7 @@ function renderSidebar() {
     <a href="${topicHref(t)}" class="topic-link ${t.id === S.route.topicId ? 'active' : ''} ${t.unread ? 'unread' : ''} ${t.archived ? 'archived' : ''}">
       <span class="hash">#</span><span class="tname">${esc(t.name)}</span>${t.unread && t.id !== S.route.topicId ? `<span class="badge">${t.unread}</span>` : ''}
     </a>`).join('');
+  renderLaterLink();
   for (const a of $$('.side-link')) a.classList.toggle('active', !S.route.topicId && a.dataset.nav === S.route.tab);
 }
 function renderTeam() {
@@ -482,8 +486,8 @@ function renderTabbar() {
 function renderHeader() {
   const t = currentTopic(); const tab = S.route.tab;
   if (!t) {
-    const title = { new: '⚡ New', notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar', map: '✦ Idea map' }[tab] || '';
-    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'new' ? 'Threads and mentions you haven’t seen yet' : tab === 'map' ? 'How your team’s ideas connect · kept up to date by AI' : 'Across every topic'}</span></div>`;
+    const title = { new: '⚡ New', later: '⏰ Later', notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar', map: '✦ Idea map' }[tab] || '';
+    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'new' ? 'Threads and mentions you haven’t seen yet' : tab === 'later' ? 'Only you can see this' : tab === 'map' ? 'How your team’s ideas connect · kept up to date by AI' : 'Across every topic'}</span></div>`;
     return;
   }
   const tabs = [['chat', 'Chat', ''], ['notes', 'Notes', t.note_count], ['ideas', 'Ideas', t.open_ideas], ['calendar', 'Calendar', t.upcoming_events], ['pins', 'Pinned', '']];
@@ -524,7 +528,7 @@ function messageHtml(m, { compact = false, ctx = 'main', showTopic = false, unre
     </div>`;
   const body = editing
     ? `<div class="edit-box"><textarea data-edit="${m.id}">${esc(S.editDraft)}</textarea><div class="row"><button class="btn sm primary" data-action="save-edit" data-id="${m.id}">Save</button><button class="btn sm" data-action="cancel-edit">Cancel</button><span class="muted small">Enter to save · Esc to cancel</span></div></div>`
-    : `${m.body ? `<div class="body">${md(m.body)}</div>` : ''}${attachmentsHtml(m.attachments)}`;
+    : `${m.body ? `<div class="body">${md(m.body)}</div>` : ''}${pollHtml(m)}${attachmentsHtml(m.attachments)}`;
   const tchip = showTopic ? `<a class="chip topic-chip" href="${topicHref({ name: m.topic_name })}">#${esc(m.topic_name)}</a>` : '';
   const status = m.pending ? (m.failed
     ? `<div class="send-failed">Couldn't send. <button class="link-btn" data-action="retry-send" data-id="${m.id}">Try again</button> · <button class="link-btn" data-action="discard-send" data-id="${m.id}">Discard</button></div>` : '') : '';
@@ -561,8 +565,10 @@ const composerHtml = (kind, placeholder) => `
         <button class="cbtn" type="button" data-action="fmt" data-f="mention" title="Mention someone">@</button>
         <button class="cbtn attach-btn" type="button" data-action="attach-pdf" title="Attach files (or paste / drop them)">📎</button><input type="file" multiple hidden data-attach>
         <button class="cbtn urgent-toggle" type="button" data-action="toggle-urgent" aria-pressed="false" title="Mark urgent: it gets a red marker so it stands out">🚨</button>
+        <button class="cbtn poll-btn" type="button" data-action="poll-new" title="Start a poll" aria-label="Start a poll">📊</button>
         <span class="spacer"></span>
         <span class="enter-hint"><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line</span>
+ <button class="cbtn later-btn" type="button" data-action="send-later" title="Send later" aria-label="Send later" hidden>🕒</button>
         <button class="send-btn" type="submit" disabled title="Send (Enter)"><svg viewBox="0 0 16 16" width="15" height="15"><path d="M2 8l11-5-4 12-2-5z" fill="currentColor"/></svg></button>
       </div>
     </div>
@@ -597,7 +603,7 @@ async function loadChat() {
   S.unreadFrom = null;
   if (unread) { let n = 0; for (let i = S.messages.length - 1; i >= 0; i--) { if (S.messages[i].user.id !== S.me.id && ++n === unread) { S.unreadFrom = S.messages[i].id; break; } } }
   renderMessages(true);
-  const nd = $('#new-divider'); if (nd) nd.scrollIntoView({ block: 'center' });
+  const nd = $('#new-divider'); if (nd) { $('#messages').stick = false; nd.scrollIntoView({ block: 'center' }); }
   markRead();
   // On a phone, focusing without a tap leaves the field "focused" with no keyboard, and iOS then ignores the real tap. Leave it for the user.
   if (!matchMedia('(hover: none)').matches) $('textarea', form).focus();
@@ -626,7 +632,7 @@ function renderMessages(forceBottom = false) {
     ? (S.hasMore ? `<div class="load-older"><button class="btn sm" data-action="load-older">Load older messages</button></div>` : `<div class="chan-start"><div class="chan-icon">#</div><h3>Welcome to #${esc(t ? t.name : '')}</h3><p class="muted">${t && t.description ? esc(t.description) + ' · ' : ''}This is the very beginning of the topic.</p></div>`) + messageListHtml(S.messages, { unreadFrom: S.unreadFrom })
     : `<div class="empty chan-start"><div class="chan-icon">#</div><h3>This is the start of #${esc(t ? t.name : '')}</h3><p class="muted">${t && t.description ? esc(t.description) + '<br>' : ''}Say hi, share an idea, or start a thread.</p></div>`;
   decorate(box);
-  box.scrollTop = nearBottom ? box.scrollHeight : prevTop;
+  box.scrollTop = prevTop; stickToBottom(box, nearBottom);
   if (nearBottom) S.newCount = 0;
   updateJump();
   const ta = $('textarea[data-edit]', box); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
@@ -639,7 +645,21 @@ function updateJump() {
   j.textContent = S.newCount ? `↓ ${S.newCount} new message${S.newCount === 1 ? '' : 's'}` : '↓ Jump to latest';
   j.classList.toggle('has-new', !!S.newCount);
 }
+// Pictures and drawings get their height after the list is drawn. If you were at the newest message, stay there.
+// The same goes for when the list itself gets shorter: the phone keyboard opening, or the message box growing.
+const listSize = new ResizeObserver((all) => { for (const { target: b } of all) if (b.stick) stickToBottom(b, true); });
+function stickToBottom(box, on) { listSize.observe(box); box.scrollTop = on ? box.scrollHeight : box.scrollTop; box.stick = on; box.lastTop = box.scrollTop; }
+document.addEventListener('load', (e) => {
+  const box = e.target.tagName === 'IMG' && e.target.closest('.messages');
+  if (box && box.stick) stickToBottom(box, true);
+}, true);
 document.addEventListener('scroll', (e) => {
+  const b = e.target;
+  if (b.classList && b.classList.contains('messages')) {
+    if (b.scrollHeight - b.scrollTop - b.clientHeight < 40) b.stick = true;
+    else if (b.scrollTop < (b.lastTop || 0) - 4) b.stick = false; // you scrolled up yourself
+    b.lastTop = b.scrollTop;
+  }
   if (e.target.id === 'messages') updateJump();
   if (e.target.classList && e.target.classList.contains('messages') && $('.msg-menu')) { $$('.msg-menu').forEach((p) => p.remove()); $$('.msg.menu-open').forEach((x) => x.classList.remove('menu-open')); }
 }, true);
@@ -664,7 +684,8 @@ const canSend = (form) => !!$('textarea', form).value.trim() || (pendingFiles.ge
 function renderPending(form) {
   const list = pendingFiles.get(form) || [];
   $('.pending-atts', form).innerHTML = list.map((f, i) => `<span class="pending-att ${f.id ? '' : 'uploading'}">📎 ${esc(f.name)}${f.id ? '' : ' · uploading…'}<button type="button" data-action="unattach" data-i="${i}" title="Remove">✕</button></span>`).join('');
-  $('.send-btn', form).disabled = !canSend(form) || list.some((f) => !f.id);
+  const ready = canSend(form) && !list.some((f) => !f.id);
+  $('.send-btn', form).disabled = !ready; $('.later-btn', form).hidden = !ready;
 }
 async function uploadFiles(form, files) {
   const list = pendingFiles.get(form) || []; pendingFiles.set(form, list);
@@ -682,18 +703,25 @@ async function uploadFiles(form, files) {
 }
 
 let tmpSeq = 0;
-async function sendMessage(form) {
-  const ta = $('textarea', form); const text = ta.value.trim();
-  const files = (pendingFiles.get(form) || []);
-  if (files.some((f) => !f.id) || (!text && !files.length)) return;
-  closeSuggest();
-  const kind = form.dataset.composer;
-  const urgentBtn = $('.urgent-toggle', form); const urgent = urgentBtn.classList.contains('on');
-  const payload = { topicId: kind === 'thread' ? S.thread.root.topic_id : S.route.topicId, body: text, parent_id: kind === 'thread' ? S.thread.root.id : undefined, urgent: urgent || undefined, attachment_ids: files.length ? files.map((f) => f.id) : undefined };
+// What the message box holds right now, or null when there is nothing to send yet.
+function composerPayload(form) {
+  const text = $('textarea', form).value.trim(), files = pendingFiles.get(form) || [];
+  if (files.some((f) => !f.id) || (!text && !files.length)) return null;
+  const root = form.dataset.composer === 'thread' ? S.thread.root : null;
+  return { topicId: root ? root.topic_id : S.route.topicId, body: text, parent_id: root ? root.id : undefined, urgent: $('.urgent-toggle', form).classList.contains('on') || undefined, attachment_ids: files.length ? files.map((f) => f.id) : undefined };
+}
+function clearComposer(form) {
+  const ta = $('textarea', form), urgentBtn = $('.urgent-toggle', form);
   ta.value = ''; autoresize(ta); urgentBtn.classList.remove('on'); urgentBtn.setAttribute('aria-pressed', 'false');
   pendingFiles.set(form, []); renderPending(form); saveDraft(form);
+}
+async function sendMessage(form) {
+  const payload = composerPayload(form); if (!payload) return;
+  closeSuggest();
+  const files = pendingFiles.get(form) || [], kind = form.dataset.composer;
+  clearComposer(form);
   // Show it right away; swap in the real message when the server answers.
-  const tmp = { id: -(++tmpSeq), pending: true, payload, kind, body: text, user: S.me, created_at: Date.now(), reactions: [], attachments: files.map((f) => ({ filename: f.name, url: '#', size: 0 })), urgent: !!urgent, topic_id: payload.topicId, parent_id: payload.parent_id || null };
+  const tmp = { id: -(++tmpSeq), pending: true, payload, kind, body: payload.body, user: S.me, created_at: Date.now(), reactions: [], attachments: files.map((f) => ({ filename: f.name, url: '#', size: 0 })), urgent: !!payload.urgent, topic_id: payload.topicId, parent_id: payload.parent_id || null };
   S.unreadFrom = null;
   pushLocal(tmp);
   postPending(tmp);
@@ -792,6 +820,8 @@ function msgMenu(btn, id) {
     <button data-action="copy-link" data-id="${m.id}">🔗 Copy link</button>
     <button data-action="copy" data-text="${esc(m.body)}">⧉ Copy text</button>
     <hr>
+    <button data-action="remind" data-id="${m.id}">⏰ ${reminderFor(m.id) ? `Reminder: ${whenLabel(reminderFor(m.id).remind_at)}` : 'Remind me'}</button>
+    ${m.poll && mine ? `<button data-action="poll-close" data-id="${m.id}" data-closed="${m.poll.closed ? 0 : 1}">📊 ${m.poll.closed ? 'Reopen poll' : 'End poll'}</button>` : ''}
     <button data-action="pin" data-id="${m.id}">📌 ${m.pinned ? 'Unpin' : 'Pin to topic'}</button>
     <button data-action="to-idea" data-id="${m.id}">💡 Turn into idea</button>
     <button data-action="to-note" data-id="${m.id}">📝 Save to a note</button>
@@ -853,7 +883,7 @@ function renderThreadMessages(forceBottom = false) {
   const n = S.thread.replies.length;
   box.innerHTML = messageHtml(S.thread.root, { ctx: 'thread' }) + `<div class="reply-divider">${n} ${n === 1 ? 'reply' : 'replies'}</div>` + messageListHtml(S.thread.replies, { ctx: 'thread', days: false }) + claudeTypingHtml();
   decorate(box);
-  if (nearBottom) box.scrollTop = box.scrollHeight;
+  if (nearBottom) stickToBottom(box, true);
   const ta = $('textarea[data-edit]', box); if (ta) ta.focus();
   renderTyping();
 }
