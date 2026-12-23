@@ -34,7 +34,7 @@ function toast(msg, opts = {}) {
   t.innerHTML = `<span>${esc(msg)}</span>${opts.action ? `<button>${esc(opts.action)}</button>` : ''}`;
   if (opts.action) $('button', t).onclick = () => { t.hidden = true; opts.onAction(); };
   t.hidden = false; t.classList.remove('in'); void t.offsetWidth; t.classList.add('in');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), opts.action ? 6000 : 2600);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), opts.ms || (opts.action ? 6000 : 2600));
 }
 const fail = (e) => { console.error(e); toast(e.message || 'Something went wrong'); };
 const timeLabel = (ts) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -536,7 +536,7 @@ function renderHeader() {
   const t = currentTopic(); const tab = S.route.tab;
   if (!t) {
     const title = { new: '⚡ New', later: '⏰ Planned', account: 'Your account', notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar', map: '✦ Idea map' }[tab] || '';
-    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'new' ? 'Threads and mentions you haven’t seen yet' : tab === 'later' ? 'Only you can see this' : tab === 'account' ? 'Profile and settings' : tab === 'map' ? 'How your team’s ideas connect · kept up to date by AI' : 'Across every topic'}</span>${tab === 'later' ? '<button class="btn primary sm" style="margin-left:auto" data-action="plan-new">+ Plan</button>' : ''}</div>`;
+    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'new' ? 'Threads and mentions you haven’t seen yet' : tab === 'later' ? 'Only you can see this' : tab === 'account' ? 'Profile and settings' : tab === 'map' ? 'What you’re building, at a glance' : 'Across every topic'}</span>${tab === 'later' ? '<button class="btn primary sm" style="margin-left:auto" data-action="plan-new">+ Plan</button>' : tab === 'map' ? mapHeader() : ''}</div>`;
     return;
   }
   const tabs = [['chat', 'Chat', ''], ['notes', 'Notes', t.note_count], ['ideas', 'Ideas', t.open_ideas], ['calendar', 'Calendar', t.upcoming_events], ['pins', 'Pinned', '']];
