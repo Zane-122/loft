@@ -1,12 +1,12 @@
-/* The Scheduled page (#/later): private reminders, messages waiting to be sent and schedules (schedule.js). Plus polls. Uses app.js globals. */
+/* The Planned page (#/later): private reminders, messages waiting to be sent and plans (schedule.js). Plus polls. Uses app.js globals. */
 
 // ------------------------------------------------------------------ picking a time
-function whenLabel(ts) {
+function whenDay(ts) {
   const d = new Date(ts), today = new Date(), tom = new Date(); tom.setDate(today.getDate() + 1);
-  const day = d.toDateString() === today.toDateString() ? 'Today' : d.toDateString() === tom.toDateString() ? 'Tomorrow'
+  return d.toDateString() === today.toDateString() ? 'Today' : d.toDateString() === tom.toDateString() ? 'Tomorrow'
     : d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
-  return `${day}, ${timeLabel(ts)}`;
 }
+const whenLabel = (ts) => `${whenDay(ts)}, ${timeLabel(ts)}`;
 const hourOn = (days, h) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(h, 0, 0, 0); return d.getTime(); };
 function timePresets() {
   const n = new Date(), out = [['In 20 minutes', 20], ['In 1 hour', 60], ['In 3 hours', 180]].map(([l, m]) => [l, Date.now() + m * 60_000]);
@@ -32,7 +32,7 @@ function pickTime(title, button, onPick) {
   m.onsubmit = (e) => { e.preventDefault(); go(new Date(m.at.value).getTime()); };
 }
 
-// ------------------------------------------------------------------ the Scheduled page
+// ------------------------------------------------------------------ the Planned page
 S.later = { reminders: [], scheduled: [], schedules: [], due: 0 };
 const reminderFor = (messageId) => S.later.reminders.find((r) => r.message && r.message.id === messageId && !r.due);
 async function refreshLater() {
@@ -74,9 +74,11 @@ function renderLater() {
   const L = S.later, part = (title, list) => list.length ? `<div class="later-head">${title}</div>${list.map((x) => x[1]).join('')}` : '';
   const byTime = (list) => list.sort((a, b) => a[0] - b[0]), live = L.schedules.filter((x) => x.next_at || x.waiting || x.error);
   const ready = [...L.reminders.filter((r) => r.due).map((r) => [-r.remind_at, reminderHtml(r)]), ...L.schedules.filter((x) => x.ready_at).map((x) => [-x.ready_at, planReadyHtml(x)])];
-  const next = [...L.reminders.filter((r) => !r.due).map((r) => [r.remind_at, reminderHtml(r)]), ...L.scheduled.map((x) => [x.send_at, scheduledHtml(x)]), ...live.filter((x) => !x.paused).map((x) => [x.waiting ? 0 : x.next_at || 0, planHtml(x)])];
-  box.innerHTML = part('Ready now', byTime(ready)) + part('Coming up', byTime(next)) + part('Paused', L.schedules.filter((x) => x.paused).map((x) => [0, planHtml(x)]))
-    || `<div class="empty"><h3>Nothing scheduled</h3>Have your Claude do something on its own, post a message every Monday, or set yourself a reminder. Only you can see this page.<br><button class="btn primary" style="margin-top:14px" data-action="plan-new">Schedule something</button></div>`;
+  // The server does these on the minute. A task for your own AI has to wait until your computer is on.
+  const plans = (ask) => live.filter((x) => !x.paused && (x.kind === 'ask') === ask).map((x) => [x.waiting ? 0 : x.next_at || 0, planHtml(x)]);
+  const onTime = [...L.reminders.filter((r) => !r.due).map((r) => [r.remind_at, reminderHtml(r)]), ...L.scheduled.map((x) => [x.send_at, scheduledHtml(x)]), ...plans(false)];
+  box.innerHTML = part('Ready now', byTime(ready)) + part('On time', byTime(onTime)) + part('When your computer is on', byTime(plans(true))) + part('Paused', L.schedules.filter((x) => x.paused).map((x) => [0, planHtml(x)]))
+    || `<div class="empty"><h3>Nothing planned</h3>Post a message every Monday, set yourself a reminder, or have your Claude do something when your computer is on. Only you can see this page.<br><button class="btn primary" style="margin-top:14px" data-action="plan-new">Plan something</button></div>`;
 }
 function schedEditModal(x) {
   const m = openModal(`<h3>Edit scheduled message</h3>

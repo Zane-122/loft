@@ -115,8 +115,8 @@ export function createMcp({ api, tz, base }) {
   function fmtPlan(x) {
     const often = x.repeat === 'once' ? `once on ${x.date}` : x.repeat === 'month' ? `every month on day ${x.dom}` : x.days === '0123456' ? 'every day' : x.days === '12345' ? 'every weekday' : `every ${[...x.days].map((d) => DOWS[d]).join(', ')}`;
     const what = x.kind === 'remind' ? 'remind the user' : x.kind === 'post' ? `post in #${x.topic_name}` : `${x.agent === 'chat' ? 'Chat' : 'Claude'} does this and ${x.topic_name ? `posts the answer in #${x.topic_name}` : 'shows the answer only to the user'}`;
-    const state = x.paused ? ' · paused' : x.waiting ? ' · waiting for the desktop app' : x.next_at ? ` · next ${fmtDay(x.next_at)} ${fmtTime(x.next_at).slice(11)} (${TZ})` : '';
-    return `- [schedule ${x.id}] ${what}, ${often} at ${x.time} (${x.tz})${state}${x.error ? ` · last time failed: ${x.error}` : ''}\n    ${x.text.replace(/\n+/g, ' ').slice(0, 300)}`;
+    const state = x.paused ? ' · paused' : x.waiting ? ' · waiting for their computer to be on with Loft open' : x.next_at ? ` · next ${fmtDay(x.next_at)} ${fmtTime(x.next_at).slice(11)} (${TZ})` : '';
+    return `- [schedule ${x.id}] ${what}, ${often} ${x.kind === 'ask' ? 'any time after' : 'at'} ${x.time} (${x.tz})${state}${x.error ? ` · last time failed: ${x.error}` : ''}\n    ${x.text.replace(/\n+/g, ' ').slice(0, 300)}`;
   }
   const topicArg = { type: 'string', description: 'Topic name (e.g. "product" or "#product") or numeric id' };
   const LIVE_HTML = `The card's HTML with its own <style> and <script>. It runs sealed off: no internet, libraries, browser storage or pop-ups, so write everything inline (SVG, canvas, CSS and emoji all work). At most 100,000 characters.
@@ -217,7 +217,7 @@ Quality: finished and working, clear at a glance, sensible when empty, a little 
       inputSchema: {
         type: 'object', required: ['topic', 'text'],
         properties: { topic: topicArg, text: { type: 'string', description: 'Message body, written in Markdown. For a poll, the question.' }, thread_id: { type: 'number', description: 'Reply in this thread (id of the root or any reply)' },
-          send_at: { type: 'string', description: `Send it later instead of now. ${WHEN_DESC} The user can edit or cancel it on their Scheduled page. For something that repeats use create_schedule.` },
+          send_at: { type: 'string', description: `Send it later instead of now. ${WHEN_DESC} The user can edit or cancel it on their Planned page. For something that repeats use create_schedule.` },
           poll_options: { type: 'array', items: { type: 'string' }, description: 'Makes the message a poll with these 2 to 10 choices. People vote in the app. Cannot be combined with send_at.' },
           poll_multi: { type: 'boolean', description: 'With poll_options: allow more than one answer' } },
       },
@@ -227,7 +227,7 @@ Quality: finished and working, clear at a glance, sensible when empty, a little 
         if (send_at && poll_options) throw new Error('A poll cannot be scheduled. Post it now, or schedule a normal message.');
         if (send_at) {
           const { scheduled } = await api('POST', `${base}/schedule`, { body: text, parent_id: thread_id, at: toIso(send_at) });
-          return `Scheduled for ${fmtTime(scheduled.send_at)} (${TZ}) in #${scheduled.topic_name}. Not posted yet; the user can change or cancel it on their Scheduled page.`;
+          return `Scheduled for ${fmtTime(scheduled.send_at)} (${TZ}) in #${scheduled.topic_name}. Not posted yet; the user can change or cancel it on their Planned page.`;
         }
         const { message } = await api('POST', `${base}/messages`, { body: text, parent_id: thread_id, poll: poll_options ? { options: poll_options, multi: poll_multi === true } : undefined });
         return `Posted [msg ${message.id}] in #${message.topic_name}${message.parent_id ? ` (thread ${message.parent_id})` : ''}.`;
@@ -298,7 +298,7 @@ Loft checks the code before posting. If it finds a problem you get the reason: f
     },
     {
       name: 'list_later',
-      description: "The user's private Scheduled page: their schedules (create_schedule), reminders they set on messages, and messages waiting to be sent. Also shows the current time and timezone.",
+      description: "The user's private Planned page: their schedules (create_schedule), reminders they set on messages, and messages waiting to be sent. Also shows the current time and timezone.",
       inputSchema: { type: 'object', properties: {} },
       annotations: RO,
       async run() {
@@ -308,12 +308,12 @@ Loft checks the code before posting. If it finds a problem you get the reason: f
     },
     {
       name: 'create_schedule',
-      description: 'Set up something that happens by itself, once or again and again. kind "remind": a private reminder for the user. kind "post": Loft posts the text in a topic. kind "ask_ai": a task you do at that time, for example "Sum up what happened in #product this week"; it runs on the user\'s computer through the Loft desktop app, or as soon as they next open it. Only when the user asks for it. To change one that exists use update_schedule instead of making a second one. For a reminder about one message use remind_me.',
+      description: 'Set up something that happens by itself, once or again and again. kind "remind": a private reminder for the user. kind "post": Loft posts the text in a topic. kind "ask_ai": a task you do at that time, for example "Sum up what happened in #product this week"; it needs the user\'s computer on with the Loft desktop app open, so it can run late: at that time, or once as soon as they are back. remind and post are always on time. Only when the user asks for it. To change one that exists use update_schedule instead of making a second one. For a reminder about one message use remind_me.',
       inputSchema: { type: 'object', required: ['kind', 'text', 'repeat', 'time'], properties: { kind: { type: 'string', enum: Object.keys(PLAN_KINDS) }, ...planArgs } },
       annotations: WRITE,
       async run(a) {
         const { schedule } = await api('POST', '/api/schedules', { ...planBody(a), tz: a.timezone || TZ });
-        return `Scheduled:\n${fmtPlan(schedule)}\nThe user can see and change it on their Scheduled page.`;
+        return `Planned:\n${fmtPlan(schedule)}\nThe user can see and change it on their Planned page.${schedule.kind === 'ask' ? ' Tell them it can run late: it waits until their computer is on with Loft open.' : ''}`;
       },
     },
     {
