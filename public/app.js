@@ -681,8 +681,14 @@ function renderMessages(forceBottom = false) {
   updateJump();
   const ta = $('textarea[data-edit]', box); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
 }
+// Date labels stick to the top while you scroll. Each one is hidden once the next one reaches it, or they would pile up.
+function updateDayLabel(box) {
+  const days = $$('.day-divider', box), at = days.map((d) => d.getBoundingClientRect());
+  days.forEach((d, i) => d.classList.toggle('past', !!at[i + 1] && at[i + 1].top < at[i].bottom));
+}
 function updateJump() {
   const box = $('#messages'); const j = $('#jump-new'); if (!box || !j) return;
+  updateDayLabel(box);
   const far = box.scrollHeight - box.scrollTop - box.clientHeight > 300;
   if (!far) S.newCount = 0;
   j.hidden = !far;
