@@ -50,7 +50,7 @@ kbd { font: 11px ui-monospace, monospace; padding: 1px 5px; border-radius: 4px; 
 .btn.sm { padding: 4px 9px; font-size: 13px; }
 .icon-btn { border: 0; background: transparent; border-radius: 6px; width: 26px; height: 26px; display: inline-grid; place-items: center; color: inherit; }
 .icon-btn:hover { background: var(--bg-hover); }
-.field, input[type=text], input[type=datetime-local], input:not([type]), textarea, select {
+.field, input[type=text], input[type=datetime-local], .plan-modal :is(input[type=date], input[type=time]), input:not([type]), textarea, select {
   width: 100%; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--bg); outline: none;
 }
 input:focus, textarea:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
@@ -1321,7 +1321,7 @@ html[data-theme="highcontrast"] .btn, html[data-theme="highcontrast"] .msg, html
 .md-src-btn:hover, .md-src-btn.on { opacity: 1; }
 
 /* ---------- Later (reminders, scheduled messages) and polls ---------- */
-.side-link[hidden], .later-btn[hidden] { display: none !important; }
+.later-btn[hidden] { display: none !important; }
 .composer-bar .poll-btn, .composer-bar .later-btn { width: 28px; height: 28px; font-size: 13.5px; }
 .composer-bar .later-btn { margin: 0 4px; font-size: 15px; }
 .time-list { display: grid; gap: 2px; margin: 0 -8px; }
@@ -1335,6 +1335,12 @@ html[data-theme="highcontrast"] .btn, html[data-theme="highcontrast"] .msg, html
 .later-item.due { border-color: var(--accent); }
 .later-item.failed { border-color: var(--danger); } .later-error { color: var(--danger); font-size: 13px; margin-top: 4px; }
 .later-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.later-item.paused .new-head, .later-item.paused .new-body { opacity: .6; } .later-item.sched .new-body { white-space: pre-wrap; }
+.plan-state { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; margin-top: 6px; } .plan-state .link-btn { font-size: 13px; }
+.plan-result { margin-top: 6px; }
+.plan-modal [hidden] { display: none; }
+.plan-kinds, .plan-days { display: flex; } .plan-kinds button, .plan-days button { flex: 1; min-width: 0; padding: 8px 4px; font-size: 13px; } .plan-kinds button + button, .plan-days button + button { border-left: 1px solid var(--line); }
+.plan-when { display: flex; flex-wrap: wrap; gap: 10px; } .plan-when label { flex: 1 1 130px; min-width: 0; } .plan-when :is(input, select) { height: 38px; } .plan-note { margin: 0; }
 .poll { display: grid; gap: 6px; margin: 6px 0 4px; max-width: 460px; }
 .poll-opt { position: relative; display: flex; align-items: center; gap: 9px; min-height: 38px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text); text-align: left; overflow: hidden; font-size: 14px; }
 .poll-opt:not(:disabled):hover, .poll-opt.mine, .poll-opt.won { border-color: var(--accent); }
@@ -1357,6 +1363,7 @@ html[data-theme="highcontrast"] .btn, html[data-theme="highcontrast"] .msg, html
   .time-list button { padding: 13px 10px; font-size: 16px; }
   .poll-opt { min-height: 44px; font-size: 15px; }
   .later-actions .btn { min-height: 38px; }
+  .plan-kinds button, .plan-days button { min-height: 44px; font-size: 14px; } .plan-when :is(input, select) { height: 46px; }
 }
 
 @media (max-width: 720px) { .toast { width: max-content; max-width: calc(100vw - 24px); bottom: calc(150px + env(safe-area-inset-bottom)); } }

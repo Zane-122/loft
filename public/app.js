@@ -313,6 +313,8 @@ function handleEvent(ev) {
     }
     case 'topic.changed': refreshTopics(); break;
     case 'later.changed': refreshLater(); break;
+    case 'schedule.due': planDue(ev); break;
+    case 'schedule.by_ai': planByAi(ev); break;
     case 'reminder.due': if (!document.body.classList.contains('thread-window')) reminderDue(ev); break;
     case 'message.created': {
       const m = ev.message;
@@ -533,8 +535,8 @@ function renderTabbar() {
 function renderHeader() {
   const t = currentTopic(); const tab = S.route.tab;
   if (!t) {
-    const title = { new: '⚡ New', later: '⏰ Later', account: 'Your account', notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar', map: '✦ Idea map' }[tab] || '';
-    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'new' ? 'Threads and mentions you haven’t seen yet' : tab === 'later' ? 'Only you can see this' : tab === 'account' ? 'Profile and settings' : tab === 'map' ? 'How your team’s ideas connect · kept up to date by AI' : 'Across every topic'}</span></div>`;
+    const title = { new: '⚡ New', later: '⏰ Scheduled', account: 'Your account', notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar', map: '✦ Idea map' }[tab] || '';
+    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'new' ? 'Threads and mentions you haven’t seen yet' : tab === 'later' ? 'Only you can see this' : tab === 'account' ? 'Profile and settings' : tab === 'map' ? 'How your team’s ideas connect · kept up to date by AI' : 'Across every topic'}</span>${tab === 'later' ? '<button class="btn primary sm" style="margin-left:auto" data-action="plan-new">+ Schedule</button>' : ''}</div>`;
     return;
   }
   const tabs = [['chat', 'Chat', ''], ['notes', 'Notes', t.note_count], ['ideas', 'Ideas', t.open_ideas], ['calendar', 'Calendar', t.upcoming_events], ['pins', 'Pinned', '']];
@@ -1281,7 +1283,7 @@ function searchModal() {
   const snip = (text, t) => { const i = Math.max(0, text.toLowerCase().indexOf(t.toLowerCase())); return text.slice(Math.max(0, i - 40), i + 120).replace(/\s+/g, ' '); };
   const paint = () => $$('.sr-item', m).forEach((el, i) => { el.classList.toggle('sel', i === sel); if (i === sel) el.scrollIntoView({ block: 'nearest' }); });
   const setText = (v) => { input.value = v; input.focus(); input.setSelectionRange(v.length, v.length); run(); };
-  const PAGES = [['⚡', 'New', '#/new'], ['⏰', 'Later', '#/later'], ['📝', 'All notes', '#/notes'], ['💡', 'Ideas board', '#/ideas'], ['✦', 'Idea map', '#/map'], ['📅', 'Calendar', '#/calendar'], ['📌', 'Pinned', '#/pins'], ['⚙️', 'Account and settings', '#/account']];
+  const PAGES = [['⚡', 'New', '#/new'], ['⏰', 'Scheduled', '#/later'], ['📝', 'All notes', '#/notes'], ['💡', 'Ideas board', '#/ideas'], ['✦', 'Idea map', '#/map'], ['📅', 'Calendar', '#/calendar'], ['📌', 'Pinned', '#/pins'], ['⚙️', 'Account and settings', '#/account']];
   const go = (href) => () => { location.hash = href; };
   const fill = (key, name) => Object.assign(() => setText(`${input.value.replace(/\S*$/, '')}${key}:${quote(name)} `), { stay: true });
   const group = (title, rows) => { if (!rows.length) return ''; return `<div class="sr-group">${title}</div>${rows.map(([act, html, meta = '']) => { items.push(act); return `<button type="button" class="sr-item" data-i="${items.length - 1}"><span class="snip">${html}</span>${meta ? `<span class="meta">${meta}</span>` : ''}</button>`; }).join('')}`; };
