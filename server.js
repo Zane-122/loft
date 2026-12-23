@@ -10,6 +10,7 @@ import { createMcp } from './mcp/core.js';
 import { markdownToPdf } from './pdf.js';
 import { createApns } from './push.js';
 import { applyOp, framePage, liveProblem, LIVE_CSP, LIVE_MAX } from './live.js';
+import { isDate, isTime, nextRun, validTz } from './schedule.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4321);
@@ -204,6 +205,33 @@ CREATE TABLE IF NOT EXISTS scheduled (
   error TEXT,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS schedules (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  text TEXT NOT NULL,
+  topic_id INTEGER REFERENCES topics(id) ON DELETE CASCADE,
+  agent TEXT,
+  made_by TEXT,
+  repeat TEXT NOT NULL,
+  date TEXT,
+  days TEXT,
+  dom INTEGER,
+  time TEXT NOT NULL,
+  tz TEXT NOT NULL,
+  next_at INTEGER,
+  paused INTEGER NOT NULL DEFAULT 0,
+  waiting_at INTEGER,
+  claimed_at INTEGER,
+  claim_key TEXT,
+  tries INTEGER NOT NULL DEFAULT 0,
+  ready_at INTEGER,
+  result TEXT,
+  last_at INTEGER,
+  error TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_schedules_next ON schedules(next_at);
 CREATE TABLE IF NOT EXISTS polls (
   message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
   options TEXT NOT NULL,
@@ -563,14 +591,18 @@ function wasHere(user) {
   return from;
 }
 route('POST', '/api/me/here', ({ user, viaAi }) => { if (!viaAi) wasHere(user); return { ok: true }; });
-// The AI reads everyone's messages, so for this it gets a key that can only read, and only for ten minutes.
-const readKeys = new Map(); // key -> { token, until }
+// Keys for one job of the person's own AI. They stop working after ten minutes.
+// A catch-up can only read. A scheduled task ("run") can do what the AI normally can, except set up or change schedules.
+const tempKeys = new Map(); // key -> { token, until, run }
+function tempKey(user, { run = false } = {}) {
+  for (const [k, r] of tempKeys) if (r.until < now()) tempKeys.delete(k);
+  const key = `${run ? 'run' : 'read'}_${crypto.randomBytes(24).toString('base64url')}`;
+  tempKeys.set(key, { token: user.token, until: now() + 10 * 60_000, run }); // tied to the sign-in key, so replacing that ends this too
+  return key;
+}
 route('POST', '/api/catchup', ({ user, viaAi }) => {
   if (viaAi) fail(403, 'Only you can start a catch-up, not an AI');
-  for (const [k, r] of readKeys) if (r.until < now()) readKeys.delete(k);
-  const key = `read_${crypto.randomBytes(24).toString('base64url')}`;
-  readKeys.set(key, { token: user.token, until: now() + 10 * 60_000 }); // tied to the sign-in key, so replacing that ends this too
-  return { away_from: wasHere(user), key };
+  return { away_from: wasHere(user), key: tempKey(user) };
 });
 route('POST', '/api/me/key', ({ user, body, viaAi }) => {
   onlyYou(viaAi, 'sign-in key');
@@ -797,7 +829,8 @@ function laterFor(user) {
   const rows = q('SELECT * FROM reminders WHERE user_id = ? ORDER BY remind_at, id').all(user.id);
   const msgs = new Map(rows.length ? hydrateMessages(q(`${MSG_SELECT} WHERE m.id IN (${rows.map(() => '?').join(',')})`).all(...rows.map((r) => r.message_id))).map((m) => [m.id, m]) : []);
   const reminders = rows.map((r) => ({ id: r.id, remind_at: r.remind_at, due: !!r.fired, message: msgs.get(r.message_id) }));
-  return { reminders, scheduled: q('SELECT * FROM scheduled WHERE user_id = ? ORDER BY send_at, id').all(user.id).map(schedOut), due: reminders.filter((r) => r.due).length };
+  return { reminders, scheduled: q('SELECT * FROM scheduled WHERE user_id = ? ORDER BY send_at, id').all(user.id).map(schedOut), due: reminders.filter((r) => r.due).length,
+    schedules: q('SELECT * FROM schedules WHERE user_id = ? ORDER BY next_at IS NULL, next_at, id').all(user.id).map(planOut) };
 }
 route('GET', '/api/later', ({ user }) => laterFor(user));
 route('POST', '/api/reminders', ({ user, body }) => {
@@ -857,6 +890,154 @@ function sendScheduled(r) {
   return message;
 }
 route('POST', '/api/scheduled/:id/send', ({ params, user }) => ({ message: sendScheduled(mySched(params.id, user)) }));
+// ---- Schedules: things that happen by themselves, once or again and again. Private to the person who made them ----
+// remind = a private reminder, post = a message in a topic, ask = a task for their own AI. The server does the first two.
+// An "ask" waits until the Loft desktop app on their computer picks it up, because that is where their AI is signed in.
+const PLAN_KINDS = ['remind', 'post', 'ask'], PLAN_AGENTS = { claude: 'Claude', chat: 'Chat' };
+const CLAIM_MS = 10 * 60_000; // how long the desktop app has to finish before the task is offered again
+const planOut = (r) => ({ id: r.id, kind: r.kind, text: r.text, topic_id: r.topic_id, topic_name: r.topic_id ? q('SELECT name FROM topics WHERE id = ?').get(r.topic_id).name : null, agent: r.agent, made_by: r.made_by,
+  repeat: r.repeat, date: r.date, days: r.days, dom: r.dom, time: r.time, tz: r.tz, next_at: r.next_at, paused: !!r.paused, waiting: !!r.waiting_at, running: !!r.claimed_at, ready_at: r.ready_at, result: r.result, last_at: r.last_at, error: r.error });
+const myPlan = (id, user) => q('SELECT * FROM schedules WHERE id = ? AND user_id = ?').get(Number(id), user.id) || fail(404, 'Schedule not found');
+function planFrom(body, old = {}, viaAgent = null) {
+  const kind = body.kind ?? old.kind;
+  if (!PLAN_KINDS.includes(kind)) fail(400, 'kind must be remind, post or ask');
+  const text = body.text != null || !old.id ? str(body.text, 4000, 'text', { required: true }) : old.text;
+  const topic = kind === 'remind' ? null : body.topic !== undefined ? resolveTopic(body.topic, { optional: true }) : old.topic_id ? { id: old.topic_id } : null;
+  if (kind === 'post' && !topic) fail(400, 'Pick a topic to post in');
+  const agent = kind === 'ask' ? body.agent ?? old.agent ?? (viaAgent === 'Chat' ? 'chat' : 'claude') : null;
+  if (agent && !Object.hasOwn(PLAN_AGENTS, agent)) fail(400, 'agent must be claude or chat');
+  const p = { kind, text, topic_id: topic ? topic.id : null, agent, repeat: body.repeat ?? old.repeat, date: null, days: null, dom: null, time: body.time ?? old.time, tz: body.tz ?? old.tz };
+  if (!isTime(p.time)) fail(400, 'time must look like 09:30');
+  if (!validTz(p.tz)) fail(400, 'tz must be a timezone like America/New_York');
+  if (p.repeat === 'once') {
+    p.date = body.date ?? old.date;
+    if (!isDate(p.date)) fail(400, 'Pick a date');
+  } else if (p.repeat === 'days') {
+    p.days = [...new Set(String(body.days ?? old.days ?? ''))].sort().join('');
+    if (!/^[0-6]{1,7}$/.test(p.days)) fail(400, 'Pick at least one day');
+  } else if (p.repeat === 'month') {
+    p.dom = Number(body.dom ?? old.dom);
+    if (!Number.isInteger(p.dom) || p.dom < 1 || p.dom > 31) fail(400, 'Pick a day of the month');
+  } else fail(400, 'repeat must be once, days or month');
+  return p;
+}
+const PLAN_COLS = ['kind', 'text', 'topic_id', 'agent', 'repeat', 'date', 'days', 'dom', 'time', 'tz'];
+const firstRun = (p) => { const at = nextRun(p, now()); return p.repeat === 'once' ? futureTime(at ?? 0, 'date') : at; };
+// When an AI sets something up, its person hears about it right away.
+const planChanged = (user, r, viaAi, what) => { sendToUser(user.id, 'later.changed'); if (viaAi) sendToUser(user.id, 'schedule.by_ai', { what, text: r.text.slice(0, 80) }); };
+route('POST', '/api/schedules', ({ req, user, body, viaAi }) => {
+  const by = viaAi ? agentOf(req, viaAi) || 'AI' : null, p = planFrom(body, {}, by), at = firstRun(p);
+  if (q('SELECT COUNT(*) c FROM schedules WHERE user_id = ?').get(user.id).c >= 50) fail(400, 'You already have 50 schedules. Delete one first');
+  const id = q(`INSERT INTO schedules (user_id, made_by, next_at, created_at, ${PLAN_COLS.join(', ')}) VALUES (?, ?, ?, ?, ${PLAN_COLS.map(() => '?').join(', ')})`)
+    .run(user.id, by, at, now(), ...PLAN_COLS.map((c) => p[c])).lastInsertRowid;
+  const r = myPlan(id, user); planChanged(user, r, viaAi, 'added');
+  return { schedule: planOut(r) };
+});
+route('PATCH', '/api/schedules/:id', ({ req, params, user, body, viaAi }) => {
+  const old = myPlan(params.id, user), p = planFrom(body, old), paused = body.paused != null ? body.paused === true : !!old.paused;
+  const moved = ['repeat', 'date', 'days', 'dom', 'time', 'tz'].some((c) => p[c] !== old[c]) || (old.paused && !paused);
+  const at = paused ? null : moved ? firstRun(p) : old.next_at;
+  // A message goes out under the name of whoever last wrote it: the person or their AI.
+  const by = p.text === old.text ? old.made_by : viaAi ? agentOf(req, viaAi) || 'AI' : null;
+  q(`UPDATE schedules SET ${PLAN_COLS.map((c) => `${c} = ?`).join(', ')}, made_by = ?, paused = ?, next_at = ?, error = NULL WHERE id = ?`).run(...PLAN_COLS.map((c) => p[c]), by, paused ? 1 : 0, at, old.id);
+  if (paused || p.kind !== 'ask') q('UPDATE schedules SET waiting_at = NULL, claimed_at = NULL, claim_key = NULL WHERE id = ?').run(old.id);
+  const r = myPlan(old.id, user); planChanged(user, r, viaAi, 'changed');
+  return { schedule: planOut(r) };
+});
+route('DELETE', '/api/schedules/:id', ({ params, user, viaAi }) => {
+  const r = myPlan(params.id, user);
+  q('DELETE FROM schedules WHERE id = ?').run(r.id);
+  planChanged(user, r, viaAi, 'deleted');
+  return { ok: true };
+});
+// "Done" on a reminder or a private answer.
+route('POST', '/api/schedules/:id/seen', ({ params, user }) => {
+  const r = myPlan(params.id, user);
+  if (r.repeat === 'once' && !r.next_at && !r.waiting_at) q('DELETE FROM schedules WHERE id = ?').run(r.id);
+  else q('UPDATE schedules SET ready_at = NULL, result = NULL WHERE id = ?').run(r.id);
+  sendToUser(user.id, 'later.changed');
+  return { ok: true };
+});
+// Something for this person only: show it on every device they have.
+function planReady(r, title, body) {
+  sendToUser(r.user_id, 'later.changed');
+  sendToUser(r.user_id, 'schedule.due', { id: r.id, title, body });
+  if (apns.configured) pushTo(r.user_id, { aps: { alert: { title, body: pushText(body).slice(0, 160) }, sound: 'default', 'thread-id': 'reminders' }, url: '#/later' }).catch((e) => console.error('[push]', e.message));
+}
+// Posts to the topic and moves the schedule on in one step, so nothing can go out twice.
+function planPost(r, text, { viaAi, agent, next }) {
+  const user = q('SELECT * FROM users WHERE id = ?').get(r.user_id), topic = q('SELECT * FROM topics WHERE id = ?').get(r.topic_id);
+  db.exec('BEGIN');
+  let message;
+  try {
+    if (r.repeat === 'once') q('DELETE FROM schedules WHERE id = ?').run(r.id);
+    else q('UPDATE schedules SET next_at = ?, last_at = ?, error = NULL, waiting_at = NULL, claimed_at = NULL, claim_key = NULL WHERE id = ?').run(next, now(), r.id);
+    message = createMessage({ user, topic, parentId: null, text, urgent: false, attach: [], viaAi, agent });
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  sendToUser(r.user_id, 'later.changed');
+  return message;
+}
+function firePlan(r, next) {
+  const t = now();
+  if (r.kind === 'post') return planPost(r, r.text, { viaAi: !!r.made_by, agent: r.made_by === 'AI' ? null : r.made_by, next });
+  if (r.kind === 'remind') {
+    q('UPDATE schedules SET next_at = ?, last_at = ?, ready_at = ?, error = NULL WHERE id = ?').run(next, t, t, r.id);
+    return planReady(r, '⏰ Reminder', r.text);
+  }
+  // If the computer was off for several rounds, the task still runs only once.
+  q('UPDATE schedules SET next_at = ?, waiting_at = COALESCE(waiting_at, ?), tries = 0, error = NULL WHERE id = ?').run(next, t, r.id);
+  sendToUser(r.user_id, 'later.changed');
+}
+route('POST', '/api/schedules/:id/run', ({ params, user, viaAi }) => {
+  if (viaAi) fail(403, 'Only you can do this, not an AI');
+  const r = myPlan(params.id, user);
+  if (r.waiting_at) fail(400, r.claimed_at ? 'It is already running' : 'It is already waiting for Loft on your computer');
+  firePlan(r, r.repeat === 'once' ? null : r.next_at);
+  return { ok: true };
+});
+// The desktop app takes a waiting task. Only one window or computer can get it, with a key that works until the time is up.
+route('POST', '/api/schedules/:id/claim', ({ params, user, viaAi }) => {
+  if (viaAi) fail(403, 'Only you can do this, not an AI');
+  const r = myPlan(params.id, user);
+  if (!r.waiting_at || r.claimed_at) return { claimed: false };
+  const key = tempKey(user, { run: true });
+  q('UPDATE schedules SET claimed_at = ?, claim_key = ?, tries = tries + 1 WHERE id = ?').run(now(), key, r.id);
+  sendToUser(user.id, 'later.changed');
+  return { claimed: true, key, schedule: planOut(myPlan(r.id, user)) };
+});
+route('POST', '/api/schedules/:id/done', ({ params, user, body, viaAi }) => {
+  if (viaAi) fail(403, 'Only you can do this, not an AI');
+  const r = myPlan(params.id, user);
+  if (!r.claim_key || body.key !== r.claim_key) return { ok: false }; // paused, or taken over after it ran out of time
+  tempKeys.delete(r.claim_key);
+  const label = PLAN_AGENTS[r.agent], text = String(body.text || '').trim().slice(0, 9000), error = body.error ? String(body.error).slice(0, 400) : null;
+  if (!error && text && r.topic_id) return { ok: true, message: planPost(r, text, { viaAi: true, agent: label, next: r.next_at }) };
+  const once = r.repeat === 'once' && !r.next_at;
+  if (!error && !text && once && r.topic_id) q('DELETE FROM schedules WHERE id = ?').run(r.id); // it did the work without anything to say
+  else {
+    const result = error ? r.result : text || (once ? 'Done. Nothing to report.' : null);
+    q('UPDATE schedules SET waiting_at = NULL, claimed_at = NULL, claim_key = NULL, last_at = ?, error = ?, result = ?, ready_at = ? WHERE id = ?').run(now(), error, result, error || !result ? r.ready_at : now(), r.id);
+    if (!error && result) planReady(r, `✦ ${label}: ${r.text.split('\n')[0].slice(0, 60)}`, result);
+  }
+  sendToUser(user.id, 'later.changed');
+  return { ok: true };
+});
+function runSchedules() {
+  for (const r of q('SELECT * FROM schedules WHERE next_at <= ? ORDER BY next_at, id').all(now())) {
+    const next = r.repeat === 'once' ? null : nextRun(r, now());
+    try { firePlan(r, next); } catch (e) {
+      console.error('[schedules] could not run', r.id, e.message);
+      q('UPDATE schedules SET next_at = ?, error = ? WHERE id = ?').run(next, e instanceof HttpError ? e.message : 'Something went wrong', r.id);
+      sendToUser(r.user_id, 'later.changed');
+    }
+  }
+  for (const r of q('SELECT * FROM schedules WHERE claimed_at < ?').all(now() - CLAIM_MS)) { // the app was closed halfway: offer it again, twice at most
+    if (r.tries < 3) q('UPDATE schedules SET claimed_at = NULL, claim_key = NULL WHERE id = ?').run(r.id);
+    else q('UPDATE schedules SET waiting_at = NULL, claimed_at = NULL, claim_key = NULL, error = ? WHERE id = ?').run(`${PLAN_AGENTS[r.agent]} did not finish. Press Run now to try again`, r.id);
+    sendToUser(r.user_id, 'later.changed');
+  }
+}
 function runLater() {
   for (const r of q('SELECT * FROM scheduled WHERE send_at <= ? AND error IS NULL ORDER BY send_at, id').all(now())) {
     try { sendScheduled(r); } catch (e) {
@@ -875,7 +1056,7 @@ function runLater() {
     }).catch((e) => console.error('[push]', e.message));
   }
 }
-setInterval(() => { try { runLater(); } catch (e) { console.error('[later]', e); } }, 5000).unref();
+setInterval(() => { for (const run of [runLater, runSchedules]) try { run(); } catch (e) { console.error('[later]', e); } }, 5000).unref();
 
 route('GET', '/api/messages/:id', ({ params }) => ({ message: getMessage(params.id) }));
 route('GET', '/api/messages/:id/thread', ({ params }) => {
@@ -1035,7 +1216,7 @@ route('POST', '/api/admin/clear-messages', ({ user, body, viaAi }) => {
   for (const f of q('SELECT * FROM files').all()) removeFile(f);
   const n = q('SELECT COUNT(*) c FROM messages').get().c;
   q('DELETE FROM messages').run();
-  for (const t of ['notes', 'ideas', 'idea_votes', 'cal_events', 'map_edges', 'map_scanned', 'map_nodes', 'map_meta', 'scheduled']) q(`DELETE FROM ${t}`).run();
+  for (const t of ['notes', 'ideas', 'idea_votes', 'cal_events', 'map_edges', 'map_scanned', 'map_nodes', 'map_meta', 'scheduled', 'schedules']) q(`DELETE FROM ${t}`).run();
   q('DELETE FROM reads').run(); q('DELETE FROM thread_reads').run(); q('DELETE FROM new_state').run();
   broadcast('messages.cleared', {});
   return { ok: true, deleted: n };
@@ -1810,8 +1991,8 @@ async function handleMcp(req, res, url) {
   if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST', 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Use POST (MCP streamable HTTP, JSON responses)' })); }
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : url.pathname.slice(5) || null;
-  const pass = readKeys.get(token), readOnly = !!pass && pass.until > now();
-  const user = userByToken(readOnly ? pass.token : token);
+  const temp = tempKeys.get(token), pass = temp && temp.until > now() ? temp : null, readOnly = !!pass && !pass.run;
+  const user = userByToken(pass ? pass.token : token);
   if (!user) return send(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Not signed in: use your Loft sign-in key (Loft → Connect AI)' } });
   const body = await readBody(req, 40_000_000); // tool calls may carry a base64 PDF
   const sessionId = noteAiClient(user, body, req);
@@ -1822,6 +2003,7 @@ async function handleMcp(req, res, url) {
     tz: String(req.headers['x-loft-tz'] || url.searchParams.get('tz') || ''),
     api: async (method, p, payload) => {
       if (readOnly && method !== 'GET') throw new Error('This key can only read Loft, not change it');
+      if (pass && pass.run && method !== 'GET' && p.startsWith('/api/schedules')) throw new Error('A scheduled task cannot set up, change or delete schedules');
       const r = await fetch(`http://127.0.0.1:${server.address().port}${p}`, {
         method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}`, 'X-Loft-Client': 'mcp', 'X-Loft-Base': `${proto}://${req.headers.host}`, ...(req.headers['x-loft-agent'] ? { 'X-Loft-Agent': String(req.headers['x-loft-agent']) } : {}) },
         body: payload ? JSON.stringify(payload) : undefined,

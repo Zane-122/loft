@@ -1,4 +1,4 @@
-/* Later: private reminders and scheduled messages, plus polls. Uses app.js globals. */
+/* The Scheduled page (#/later): private reminders, messages waiting to be sent and schedules (schedule.js). Plus polls. Uses app.js globals. */
 
 // ------------------------------------------------------------------ picking a time
 function whenLabel(ts) {
@@ -32,20 +32,19 @@ function pickTime(title, button, onPick) {
   m.onsubmit = (e) => { e.preventDefault(); go(new Date(m.at.value).getTime()); };
 }
 
-// ------------------------------------------------------------------ the Later page
-S.later = { reminders: [], scheduled: [], due: 0 };
+// ------------------------------------------------------------------ the Scheduled page
+S.later = { reminders: [], scheduled: [], schedules: [], due: 0 };
 const reminderFor = (messageId) => S.later.reminders.find((r) => r.message && r.message.id === messageId && !r.due);
 async function refreshLater() {
   try { S.later = await api('GET', '/api/later'); } catch { return; }
   renderLaterLink();
   if (S.route.tab === 'later') renderLater();
+  runPlans();
 }
-// The sidebar link only exists while there is something in it.
 function renderLaterLink() {
-  const L = S.later, link = $('#later-link'); if (!link) return;
-  link.hidden = !L.reminders.length && !L.scheduled.length && S.route.tab !== 'later';
-  const failed = L.scheduled.filter((x) => x.error).length, n = L.due + failed;
-  const b = $('#later-badge'); b.hidden = !n; b.textContent = n;
+  const L = S.later, b = $('#later-badge'); if (!b) return;
+  const n = L.due + L.scheduled.filter((x) => x.error).length + planAlerts();
+  b.hidden = !n; b.textContent = n;
 }
 async function loadLater() {
   $('#main-body').innerHTML = `<div class="list-view new-view" id="later-view"><div class="empty">Loading…</div></div>`;
@@ -72,10 +71,12 @@ function scheduledHtml(x) {
 }
 function renderLater() {
   const box = $('#later-view'); if (!box) return;
-  const L = S.later, due = L.reminders.filter((r) => r.due), wait = L.reminders.filter((r) => !r.due);
-  const part = (title, list, html) => list.length ? `<div class="later-head">${title}</div>${list.map(html).join('')}` : '';
-  box.innerHTML = part('Ready now', due, reminderHtml) + part('Reminders', wait, reminderHtml) + part('Waiting to send', L.scheduled, scheduledHtml)
-    || `<div class="empty"><h3>Nothing for later</h3>Choose ⏰ Remind me on any message, or 🕒 in the message box to send something later. Only you can see this page.</div>`;
+  const L = S.later, part = (title, list) => list.length ? `<div class="later-head">${title}</div>${list.map((x) => x[1]).join('')}` : '';
+  const byTime = (list) => list.sort((a, b) => a[0] - b[0]), live = L.schedules.filter((x) => x.next_at || x.waiting || x.error);
+  const ready = [...L.reminders.filter((r) => r.due).map((r) => [-r.remind_at, reminderHtml(r)]), ...L.schedules.filter((x) => x.ready_at).map((x) => [-x.ready_at, planReadyHtml(x)])];
+  const next = [...L.reminders.filter((r) => !r.due).map((r) => [r.remind_at, reminderHtml(r)]), ...L.scheduled.map((x) => [x.send_at, scheduledHtml(x)]), ...live.filter((x) => !x.paused).map((x) => [x.waiting ? 0 : x.next_at || 0, planHtml(x)])];
+  box.innerHTML = part('Ready now', byTime(ready)) + part('Coming up', byTime(next)) + part('Paused', L.schedules.filter((x) => x.paused).map((x) => [0, planHtml(x)]))
+    || `<div class="empty"><h3>Nothing scheduled</h3>Have your Claude do something on its own, post a message every Monday, or set yourself a reminder. Only you can see this page.<br><button class="btn primary" style="margin-top:14px" data-action="plan-new">Schedule something</button></div>`;
 }
 function schedEditModal(x) {
   const m = openModal(`<h3>Edit scheduled message</h3>

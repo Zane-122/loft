@@ -1,7 +1,7 @@
 // Loft MCP tools, served by the Loft server itself (POST /mcp) so every client gets new tools
 // on deploy. The stdio file people download (mcp/loft-mcp.js) only forwards to this.
 export const VERSION = '2.0.0';
-export const INSTRUCTIONS = 'Loft is the team\'s chat + shared notes + ideas board + calendar. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked; messages can carry PDF attachments (read them with read_pdf, send with attach_pdf); the calendar holds team events (call list_events first to get today\'s date and the user\'s timezone); post_message can also schedule a message (send_at) or start a poll (poll_options), and remind_me sets a private reminder on a message. post_live_message builds a living message: a small live card in the chat that people can use (countdown, checklist, sign-up, scoreboard, explorable chart, calculator, quiz, mini game); use it when someone asks for something live, interactive or self-updating. Read before you write. When someone asks you to change, fix or redo something you made here, change that very message (edit_message, or update_live_message for a living message); never post a changed copy next to it. Cite messages as [msg id]. The idea map is a read-only graph of how the team\'s ideas connect; only the AI changes it, through update_idea_map, and only when the user asks to update/refresh it (see the update_idea_map prompt). You can react to messages with react_to_message, and delete the user\'s own messages (and your own replies) with delete_message, only when asked. Only post messages or PDFs, edit notes, change ideas or calendar events when the user asks; prefer update_note mode "append" over "replace". Write messages in Markdown and make them as rich as the request deserves. Everything renders: headings # to ######, **bold**, *italic*, ***both***, ~~strike~~, ==highlight==, H~2~O and x^2^, `inline code`, nested bullet / numbered / - [ ] task lists, > quotes, callouts (> [!NOTE], [!TIP], [!WARNING], [!IMPORTANT], [!SUCCESS], [!QUESTION], [!CAUTION] with an optional title after it), | tables | with alignment, fenced code blocks with a language (highlighted, with a copy button), diffs (```diff), footnotes ([^1] and [^1]: text), definition lists (Term then : definition), collapsible <details><summary>Title</summary> … </details> (blank lines inside, Markdown works inside), <kbd>, [links](https://…), :emoji: shortcodes, horizontal rules, and drawings: a ```svg block containing a full <svg> shows as a picture (use it for diagrams, charts, logos). Pictures from the web are shown as links, not loaded; only uploaded files and data: images appear inline. Do not use raw HTML other than the tags listed. Mention people as @name and topics as #topic. Match the length to the request: a quick answer stays short, a report or plan can be structured.';
+export const INSTRUCTIONS = 'Loft is the team\'s chat + shared notes + ideas board + calendar. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked; messages can carry PDF attachments (read them with read_pdf, send with attach_pdf); the calendar holds team events (call list_events first to get today\'s date and the user\'s timezone); post_message can also schedule a message (send_at) or start a poll (poll_options), and remind_me sets a private reminder on a message. create_schedule sets up anything that should happen by itself, once or again and again: a reminder, a message, or a task for you. post_live_message builds a living message: a small live card in the chat that people can use (countdown, checklist, sign-up, scoreboard, explorable chart, calculator, quiz, mini game); use it when someone asks for something live, interactive or self-updating. Read before you write. When someone asks you to change, fix or redo something you made here, change that very message (edit_message, or update_live_message for a living message); never post a changed copy next to it. Cite messages as [msg id]. The idea map is a read-only graph of how the team\'s ideas connect; only the AI changes it, through update_idea_map, and only when the user asks to update/refresh it (see the update_idea_map prompt). You can react to messages with react_to_message, and delete the user\'s own messages (and your own replies) with delete_message, only when asked. Only post messages or PDFs, edit notes, change ideas or calendar events when the user asks; prefer update_note mode "append" over "replace". Write messages in Markdown and make them as rich as the request deserves. Everything renders: headings # to ######, **bold**, *italic*, ***both***, ~~strike~~, ==highlight==, H~2~O and x^2^, `inline code`, nested bullet / numbered / - [ ] task lists, > quotes, callouts (> [!NOTE], [!TIP], [!WARNING], [!IMPORTANT], [!SUCCESS], [!QUESTION], [!CAUTION] with an optional title after it), | tables | with alignment, fenced code blocks with a language (highlighted, with a copy button), diffs (```diff), footnotes ([^1] and [^1]: text), definition lists (Term then : definition), collapsible <details><summary>Title</summary> … </details> (blank lines inside, Markdown works inside), <kbd>, [links](https://…), :emoji: shortcodes, horizontal rules, and drawings: a ```svg block containing a full <svg> shows as a picture (use it for diagrams, charts, logos). Pictures from the web are shown as links, not loaded; only uploaded files and data: images appear inline. Do not use raw HTML other than the tags listed. Mention people as @name and topics as #topic. Match the length to the request: a quick answer stays short, a report or plan can be structured.';
 
 const STATUSES = ['new', 'exploring', 'doing', 'done', 'parked'];
 const DOWS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -95,6 +95,29 @@ export function createMcp({ api, tz, base }) {
     ...(a.topic !== undefined ? { topic: a.topic ? String(a.topic).replace(/^#/, '') : null } : {}),
   });
 
+  // Schedules: what the tools call things, and what the API calls them.
+  const PLAN_KINDS = { remind: 'remind', post: 'post', ask_ai: 'ask' }, PLAN_REPEAT = { once: ['once'], daily: ['days', '0123456'], weekdays: ['days', '12345'], weekly: ['days'], monthly: ['month'] };
+  const planArgs = {
+    text: { type: 'string', description: 'The reminder, the message (Markdown), or the task. Write a task so it makes sense on its own, since you will not remember this conversation' },
+    topic: { type: ['string', 'number'], description: 'Topic name or id. For post: where it goes (required). For ask_ai: where your answer is posted; leave it out to show the answer only to the user' },
+    repeat: { type: 'string', enum: Object.keys(PLAN_REPEAT) },
+    time: { type: 'string', description: '24-hour clock time like "09:00"' },
+    date: { type: 'string', description: 'For once: "2026-03-04"' },
+    days: { type: 'array', items: { type: 'string', enum: DOWS }, description: 'For weekly: which days' },
+    day_of_month: { type: 'number', description: 'For monthly: 1 to 31. Short months use their last day' },
+    timezone: { type: 'string', description: `IANA name like "America/New_York". Default: ${TZ}` },
+  };
+  function planBody({ kind, text, topic, repeat, time, date, days, day_of_month, timezone }) {
+    const [rep, set] = PLAN_REPEAT[repeat] || [repeat], list = Array.isArray(days) ? days.map((d) => DOWS.findIndex((x) => x.toLowerCase() === String(d).slice(0, 3).toLowerCase())) : null;
+    if (list && list.includes(-1)) throw new Error('days must be like ["Mon", "Thu"]');
+    return { kind: kind === undefined ? undefined : PLAN_KINDS[kind] || kind, text, topic, repeat: rep, time, date, days: set || (list ? list.join('') : undefined), dom: day_of_month, tz: timezone };
+  }
+  function fmtPlan(x) {
+    const often = x.repeat === 'once' ? `once on ${x.date}` : x.repeat === 'month' ? `every month on day ${x.dom}` : x.days === '0123456' ? 'every day' : x.days === '12345' ? 'every weekday' : `every ${[...x.days].map((d) => DOWS[d]).join(', ')}`;
+    const what = x.kind === 'remind' ? 'remind the user' : x.kind === 'post' ? `post in #${x.topic_name}` : `${x.agent === 'chat' ? 'Chat' : 'Claude'} does this and ${x.topic_name ? `posts the answer in #${x.topic_name}` : 'shows the answer only to the user'}`;
+    const state = x.paused ? ' · paused' : x.waiting ? ' · waiting for the desktop app' : x.next_at ? ` · next ${fmtDay(x.next_at)} ${fmtTime(x.next_at).slice(11)} (${TZ})` : '';
+    return `- [schedule ${x.id}] ${what}, ${often} at ${x.time} (${x.tz})${state}${x.error ? ` · last time failed: ${x.error}` : ''}\n    ${x.text.replace(/\n+/g, ' ').slice(0, 300)}`;
+  }
   const topicArg = { type: 'string', description: 'Topic name (e.g. "product" or "#product") or numeric id' };
   const LIVE_HTML = `The card's HTML with its own <style> and <script>. It runs sealed off: no internet, libraries, browser storage or pop-ups, so write everything inline (SVG, canvas, CSS and emoji all work). At most 100,000 characters.
 Your script gets one object, loft:
@@ -194,7 +217,7 @@ Quality: finished and working, clear at a glance, sensible when empty, a little 
       inputSchema: {
         type: 'object', required: ['topic', 'text'],
         properties: { topic: topicArg, text: { type: 'string', description: 'Message body, written in Markdown. For a poll, the question.' }, thread_id: { type: 'number', description: 'Reply in this thread (id of the root or any reply)' },
-          send_at: { type: 'string', description: `Send it later instead of now. ${WHEN_DESC} The user can edit or cancel it on their Later page.` },
+          send_at: { type: 'string', description: `Send it later instead of now. ${WHEN_DESC} The user can edit or cancel it on their Scheduled page. For something that repeats use create_schedule.` },
           poll_options: { type: 'array', items: { type: 'string' }, description: 'Makes the message a poll with these 2 to 10 choices. People vote in the app. Cannot be combined with send_at.' },
           poll_multi: { type: 'boolean', description: 'With poll_options: allow more than one answer' } },
       },
@@ -204,7 +227,7 @@ Quality: finished and working, clear at a glance, sensible when empty, a little 
         if (send_at && poll_options) throw new Error('A poll cannot be scheduled. Post it now, or schedule a normal message.');
         if (send_at) {
           const { scheduled } = await api('POST', `${base}/schedule`, { body: text, parent_id: thread_id, at: toIso(send_at) });
-          return `Scheduled for ${fmtTime(scheduled.send_at)} (${TZ}) in #${scheduled.topic_name}. Not posted yet; the user can change or cancel it on their Later page.`;
+          return `Scheduled for ${fmtTime(scheduled.send_at)} (${TZ}) in #${scheduled.topic_name}. Not posted yet; the user can change or cancel it on their Scheduled page.`;
         }
         const { message } = await api('POST', `${base}/messages`, { body: text, parent_id: thread_id, poll: poll_options ? { options: poll_options, multi: poll_multi === true } : undefined });
         return `Posted [msg ${message.id}] in #${message.topic_name}${message.parent_id ? ` (thread ${message.parent_id})` : ''}.`;
@@ -275,12 +298,42 @@ Loft checks the code before posting. If it finds a problem you get the reason: f
     },
     {
       name: 'list_later',
-      description: "The user's private Later page: reminders they set on messages and their messages waiting to be sent. Also shows the current time and timezone.",
+      description: "The user's private Scheduled page: their schedules (create_schedule), reminders they set on messages, and messages waiting to be sent. Also shows the current time and timezone.",
       inputSchema: { type: 'object', properties: {} },
       annotations: RO,
       async run() {
         const r = await api('GET', '/api/later');
-        return `${nowLine()}\n\nReminders:\n${r.reminders.map((x) => `- ${x.due ? 'DUE since' : 'at'} ${fmtTime(x.remind_at)}\n${fmtMsg(x.message, '  ')}`).join('\n') || '(none)'}\n\nWaiting to send:\n${r.scheduled.map((x) => `- ${fmtTime(x.send_at)} to #${x.topic_name}${x.parent_id ? ` (thread ${x.parent_id})` : ''}: ${x.body.slice(0, 300)}${x.error ? ` [could not send: ${x.error}]` : ''}`).join('\n') || '(none)'}`;
+        return `${nowLine()}\n\nSchedules:\n${r.schedules.map(fmtPlan).join('\n') || '(none)'}\n\nReminders:\n${r.reminders.map((x) => `- ${x.due ? 'DUE since' : 'at'} ${fmtTime(x.remind_at)}\n${fmtMsg(x.message, '  ')}`).join('\n') || '(none)'}\n\nWaiting to send:\n${r.scheduled.map((x) => `- ${fmtTime(x.send_at)} to #${x.topic_name}${x.parent_id ? ` (thread ${x.parent_id})` : ''}: ${x.body.slice(0, 300)}${x.error ? ` [could not send: ${x.error}]` : ''}`).join('\n') || '(none)'}`;
+      },
+    },
+    {
+      name: 'create_schedule',
+      description: 'Set up something that happens by itself, once or again and again. kind "remind": a private reminder for the user. kind "post": Loft posts the text in a topic. kind "ask_ai": a task you do at that time, for example "Sum up what happened in #product this week"; it runs on the user\'s computer through the Loft desktop app, or as soon as they next open it. Only when the user asks for it. To change one that exists use update_schedule instead of making a second one. For a reminder about one message use remind_me.',
+      inputSchema: { type: 'object', required: ['kind', 'text', 'repeat', 'time'], properties: { kind: { type: 'string', enum: Object.keys(PLAN_KINDS) }, ...planArgs } },
+      annotations: WRITE,
+      async run(a) {
+        const { schedule } = await api('POST', '/api/schedules', { ...planBody(a), tz: a.timezone || TZ });
+        return `Scheduled:\n${fmtPlan(schedule)}\nThe user can see and change it on their Scheduled page.`;
+      },
+    },
+    {
+      name: 'update_schedule',
+      description: 'Change, pause or resume one of the user\'s schedules. Give only what changes. list_later shows the ids. Only when the user asks for it.',
+      inputSchema: { type: 'object', required: ['schedule_id'], properties: { schedule_id: { type: 'number', description: 'The [schedule id]' }, paused: { type: 'boolean' }, ...planArgs } },
+      annotations: WRITE,
+      async run({ schedule_id, paused, ...a }) {
+        const { schedule } = await api('PATCH', `/api/schedules/${schedule_id}`, { ...planBody(a), paused });
+        return `Changed:\n${fmtPlan(schedule)}`;
+      },
+    },
+    {
+      name: 'delete_schedule',
+      description: 'Delete one of the user\'s schedules so it never happens again. Only when the user asks for it. update_schedule with paused true stops it for a while instead.',
+      inputSchema: { type: 'object', required: ['schedule_id'], properties: { schedule_id: { type: 'number', description: 'The [schedule id]' } } },
+      annotations: { ...WRITE, destructiveHint: true },
+      async run({ schedule_id }) {
+        await api('DELETE', `/api/schedules/${schedule_id}`);
+        return `Deleted schedule ${schedule_id}.`;
       },
     },
     {
