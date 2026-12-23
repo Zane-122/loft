@@ -100,6 +100,7 @@ Send the invite link. Teammates either open it in a browser, or install the desk
 | **Ideas board** | New → Exploring → Doing → Done / Parked. Drag cards between columns and upvote them. |
 | **Search & jump** | ⌘K / Ctrl+K jumps to any topic, page or person, and searches messages, notes and ideas. Narrow it with `from:zane`, `in:product`, `has:image`, `has:file`, `has:link` or `has:poll`. |
 | **Pictures** | Images show right in the chat. Click for a full-screen viewer: arrow keys or swipe for the next one, click to zoom. |
+| **Account page** | Click your name: photo, colour, name, status, notifications, theme, connected AIs and your sign-in key. **New key** signs out your other devices and AIs if a key leaks. |
 | **Status** | Set "🎧 Focusing" for an hour (under your name) and optionally pause your notifications. It ends by itself, and urgent messages still get through. |
 | **Urgent** | Tap 🚨 in the message box to mark a message urgent. It gets a red marker and badge. |
 | **Desktop** | Native notifications for @mentions and thread replies, an unread count on the dock/taskbar icon, and remembered window size. |
@@ -144,7 +145,7 @@ Once an AI app connects, the **Connect AI** button turns green and reads **AI co
 
 ## Security model
 
-This is built for a small, trusted team. Joining needs the invite code, and repeated wrong codes are rate-limited. Each person gets a random sign-in key that is stored on their device. There are no passwords, so anyone who has someone's key, or their `loft-mcp.js`, can act as them. Every member can see everything and can see the invite code. Connector URLs (`/mcp/<key>`) contain the key too, so treat them like a password. Attached PDFs are served at long random links (`/files/<random>/name.pdf`) that anyone with the link can open, much like a shared doc link. PDFs are stored in `LOFT_DATA_DIR/files`, so keep that on the persistent volume. To lock someone out, change `LOFT_INVITE_CODE` and remove their row from the `users` table. Always serve the server over HTTPS.
+This is built for a small, trusted team. Joining needs the invite code, and repeated wrong codes are rate-limited. Each person gets a random sign-in key that is stored on their device. If a key leaks, make a new one on the account page: the old key stops working everywhere at once. There are no passwords, so anyone who has someone's key, or their `loft-mcp.js`, can act as them. Every member can see everything and can see the invite code. Connector URLs (`/mcp/<key>`) contain the key too, so treat them like a password. Attached PDFs are served at long random links (`/files/<random>/name.pdf`) that anyone with the link can open, much like a shared doc link. PDFs are stored in `LOFT_DATA_DIR/files`, so keep that on the persistent volume. To lock someone out, change `LOFT_INVITE_CODE` and remove their row from the `users` table. Always serve the server over HTTPS.
 
 ## Development
 

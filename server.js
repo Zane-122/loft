@@ -166,6 +166,13 @@ db.exec(`CREATE TABLE IF NOT EXISTS ai_clients (
   UNIQUE (user_id, name, via_bridge)
 );`);
 for (const [col, type] of [['status_emoji', "TEXT NOT NULL DEFAULT ''"], ['status_text', "TEXT NOT NULL DEFAULT ''"], ['status_until', 'INTEGER'], ['status_quiet', 'INTEGER NOT NULL DEFAULT 0']]) if (!hasColumn('users', col)) db.exec(`ALTER TABLE users ADD COLUMN ${col} ${type}`);
+if (!hasColumn('users', 'photo')) db.exec('ALTER TABLE users ADD COLUMN photo TEXT'); // key of the picture in user_photos
+db.exec(`CREATE TABLE IF NOT EXISTS user_photos (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  key TEXT NOT NULL UNIQUE,
+  mime TEXT NOT NULL,
+  data BLOB NOT NULL
+);`);
 for (const col of ['w', 'h']) if (!hasColumn('files', col)) db.exec(`ALTER TABLE files ADD COLUMN ${col} INTEGER`); // picture size, so the chat can leave room for it
 if (!hasColumn('files', 'mime')) db.exec('ALTER TABLE files ADD COLUMN mime TEXT'); // null = an old PDF upload
 if (!hasColumn('files', 'text')) db.exec('ALTER TABLE files ADD COLUMN text TEXT'); // cached page texts (JSON array)
@@ -254,6 +261,8 @@ function send(res, status, data) {
 }
 
 async function readRaw(req, max) {
+  // Refuse by the declared size first: stopping halfway through cuts the connection before the answer gets out.
+  if (Number(req.headers['content-length']) > max) fail(413, `Too large (max ${max < 1048576 ? `${Math.round(max / 1000)} KB` : `${Math.round(max / 1048576)} MB`})`);
   const chunks = []; let size = 0;
   for await (const c of req) { size += c.length; if (size > max) fail(413, `Too large (max ${Math.round(max / 1048576)} MB)`); chunks.push(c); }
   return Buffer.concat(chunks);
@@ -295,7 +304,7 @@ function parseSince(v) {
 
 // "Focusing until 3:00". It ends by itself: once the time has passed it is simply no longer there.
 const statusOf = (u) => ((u.status_text || u.status_emoji) && (!u.status_until || u.status_until > now()) ? { emoji: u.status_emoji, text: u.status_text, until: u.status_until, quiet: !!u.status_quiet } : null);
-const publicUser = (u) => u && { id: u.id, name: u.name, color: u.color, status: statusOf(u) };
+const publicUser = (u) => u && { id: u.id, name: u.name, color: u.color, photo: u.photo ? `/photos/${u.photo}` : null, status: statusOf(u) };
 
 // ---------------------------------------------------------------- serializers
 const MSG_SELECT = `SELECT m.*, u.name AS user_name, u.color AS user_color, t.name AS topic_name
@@ -474,16 +483,64 @@ route('POST', '/api/join', ({ req, body }) => {
 
 route('GET', '/api/me', ({ user }) => ({ user: publicUser(user) }));
 
-route('PATCH', '/api/me', ({ user, body, viaAi }) => {
-  if (viaAi) fail(403, 'Only you can change your name');
-  const name = str(body.name, 32, 'name', { required: true });
-  if (!/^[\p{L}\p{N} ._-]+$/u.test(name)) fail(400, 'Name can contain letters, numbers, spaces, dots, dashes and underscores');
-  const clash = q('SELECT id FROM users WHERE name = ? COLLATE NOCASE').get(name);
-  if (clash && clash.id !== user.id) fail(409, 'That name is taken');
-  q('UPDATE users SET name = ? WHERE id = ?').run(name, user.id);
-  const me = publicUser(q('SELECT * FROM users WHERE id = ?').get(user.id));
+// Everyone sees a changed profile straight away.
+function profileChanged(id) {
+  const me = publicUser(q('SELECT * FROM users WHERE id = ?').get(id));
   broadcast('user.updated', { user: me });
   return { user: me };
+}
+const onlyYou = (viaAi, what) => { if (viaAi) fail(403, `Only you can change your ${what}`); };
+route('PATCH', '/api/me', ({ user, body, viaAi }) => {
+  onlyYou(viaAi, 'profile');
+  if (body.name === undefined && body.color === undefined) fail(400, 'Nothing to change');
+  let { name, color } = user;
+  if (body.name !== undefined) {
+    name = str(body.name, 32, 'name', { required: true });
+    if (!/^[\p{L}\p{N} ._-]+$/u.test(name)) fail(400, 'Name can contain letters, numbers, spaces, dots, dashes and underscores');
+    const clash = q('SELECT id FROM users WHERE name = ? COLLATE NOCASE').get(name);
+    if (clash && clash.id !== user.id) fail(409, 'That name is taken');
+  }
+  if (body.color !== undefined) { if (!COLORS.includes(body.color)) fail(400, 'Pick one of the colours'); color = body.color; }
+  q('UPDATE users SET name = ?, color = ? WHERE id = ?').run(name, color, user.id);
+  return profileChanged(user.id);
+});
+route('GET', '/api/me/account', ({ user }) => ({
+  user: publicUser(user), colors: COLORS, joined_at: user.created_at, owner: user.id === q('SELECT MIN(id) AS id FROM users').get().id,
+  iphones: q('SELECT COUNT(*) c FROM push_tokens WHERE user_id = ?').get(user.id).c,
+}));
+// Profile picture: the app sends a small square; the type is read from the bytes, not from what the sender claims.
+const pictureType = (b) => (b.length > 12 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff ? 'image/jpeg'
+  : b.length > 12 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ? 'image/png'
+  : b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP' ? 'image/webp' : null);
+route('PUT', '/api/me/photo', async ({ req, user, viaAi }) => {
+  onlyYou(viaAi, 'photo');
+  const buf = await readRaw(req, 500_000), mime = pictureType(buf);
+  if (!mime) fail(400, 'That is not a picture Loft can use (JPEG, PNG or WebP)');
+  const key = crypto.randomBytes(18).toString('base64url');
+  q('INSERT INTO user_photos (user_id, key, mime, data) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET key = excluded.key, mime = excluded.mime, data = excluded.data').run(user.id, key, mime, buf);
+  q('UPDATE users SET photo = ? WHERE id = ?').run(key, user.id);
+  return profileChanged(user.id);
+}, { raw: true });
+route('DELETE', '/api/me/photo', ({ user, viaAi }) => {
+  onlyYou(viaAi, 'photo');
+  q('UPDATE users SET photo = NULL WHERE id = ?').run(user.id);
+  q('DELETE FROM user_photos WHERE user_id = ?').run(user.id);
+  return profileChanged(user.id);
+});
+// A new sign-in key: the old one stops working everywhere (other devices, iPhones, connected AIs).
+// The app makes the key and saves it before asking, so a lost reply can never lock someone out.
+route('POST', '/api/me/key', ({ user, body, viaAi }) => {
+  onlyYou(viaAi, 'sign-in key');
+  const key = String(body.key || '');
+  if (!/^[0-9a-f]{48}$/.test(key) || new Set(key).size < 6) fail(400, 'Not a valid key');
+  if (q('SELECT 1 FROM users WHERE token = ?').get(key)) fail(409, 'Try again with another key');
+  q('UPDATE users SET token = ? WHERE id = ?').run(key, user.id);
+  q('DELETE FROM push_tokens WHERE user_id = ?').run(user.id);
+  q('DELETE FROM ai_clients WHERE user_id = ?').run(user.id);
+  for (const [t, link] of uploadLinks) if (link.userId === user.id) uploadLinks.delete(t);
+  sendToUser(user.id, 'signed.out');
+  for (const c of [...clients]) if (c.userId === user.id) c.res.end();
+  return { ok: true };
 });
 route('PUT', '/api/me/status', ({ user, body, viaAi }) => {
   if (viaAi) fail(403, 'Only you can change your status');
@@ -1526,6 +1583,14 @@ const server = http.createServer(async (req, res) => {
       broadcast('presence', { online: onlineIds() });
       req.on('close', () => { clients.delete(client); broadcast('presence', { online: onlineIds() }); });
       return;
+    }
+    const ph = url.pathname.match(/^\/photos\/([A-Za-z0-9_-]{20,})$/);
+    if (ph && req.method === 'GET') {
+      const p = q('SELECT mime, data FROM user_photos WHERE key = ?').get(ph[1]);
+      if (!p) return send(res, 404, { error: 'Photo not found' });
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      res.writeHead(200, { 'Content-Type': p.mime, 'Content-Length': p.data.length, 'Cache-Control': 'private, max-age=31536000, immutable' });
+      return res.end(p.data);
     }
     const fm = url.pathname.match(/^\/files\/([A-Za-z0-9_-]{20,})\/[^/]+$/);
     if (fm && req.method === 'GET') {
