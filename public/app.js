@@ -527,7 +527,7 @@ function renderTabbar() {
 function renderHeader() {
   const t = currentTopic(); const tab = S.route.tab;
   if (!t) {
-    const title = { new: '⚡ New', later: '⏰ Later', account: 'Your account', notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', decisions: '☑️ Decisions', calendar: '📅 Team calendar', map: '✦ Idea map' }[tab] || '';
+    const title = { new: '⚡ New', later: '⏰ Later', account: 'Your account', notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', decisions: '🤝 Decisions', calendar: '📅 Team calendar', map: '✦ Idea map' }[tab] || '';
     $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'new' ? 'Threads and mentions you haven’t seen yet' : tab === 'later' ? 'Only you can see this' : tab === 'account' ? 'Profile and settings' : tab === 'decisions' ? 'What your team has settled' : tab === 'map' ? 'How your team’s ideas connect · kept up to date by AI' : 'Across every topic'}</span></div>`;
     return;
   }
@@ -559,7 +559,8 @@ const QUICK = ['👍', '✅', '😂'];
 function messageHtml(m, { compact = false, ctx = 'main', showTopic = false, unreadMark = false } = {}) {
   const mine = m.user.id === S.me.id;
   const editing = S.editingId === m.id && ctx !== 'list';
-  const reactions = m.reactions.length ? `<div class="reactions">${m.reactions.map((r) => `<button class="reaction ${r.user_ids.includes(S.me.id) ? 'mine' : ''}" data-action="toggle-reaction" data-id="${m.id}" data-emoji="${esc(r.emoji)}" title="${esc(r.users.join(', '))} reacted">${r.emoji}<span>${r.users.length}</span></button>`).join('')}<button class="reaction add" data-action="react" data-id="${m.id}" title="Add reaction">☺︎+</button></div>` : '';
+  const chips = decisionChips(m, ctx);
+  const reactions = m.reactions.length || chips ? `<div class="reactions">${chips}${m.reactions.map((r) => `<button class="reaction ${r.user_ids.includes(S.me.id) ? 'mine' : ''}" data-action="toggle-reaction" data-id="${m.id}" data-emoji="${esc(r.emoji)}" title="${esc(r.users.join(', '))} reacted">${r.emoji}<span>${r.users.length}</span></button>`).join('')}${m.reactions.length ? `<button class="reaction add" data-action="react" data-id="${m.id}" title="Add reaction">☺︎+</button>` : ''}</div>` : '';
   const last = m.reply_users && m.reply_users.length ? m.reply_users : [];
   const thread = ctx !== 'thread' && !m.parent_id && m.reply_count
     ? `<button class="thread-link" data-action="open-thread" data-id="${m.id}">${last.slice(0, 3).map((u) => avatar(u, 'xs')).join('')}<b>${m.reply_count} ${m.reply_count === 1 ? 'reply' : 'replies'}</b><span class="muted">${ago(m.last_reply_at)}</span><span class="go">›</span></button>` : '';
@@ -582,7 +583,7 @@ function messageHtml(m, { compact = false, ctx = 'main', showTopic = false, unre
     ${left}
     <div class="msg-main">
       ${compact ? '' : `<div class="msg-head"><span class="name">${esc(authorName(m))}</span>${m.agent ? '' : statusMark(m.user.id)}${m.agent ? '<span class="ai-badge" title="An AI assistant, not ' + esc(m.user.name) + '">✦ AI</span>' : m.via_ai ? '<span class="ai-badge" title="Posted by an AI assistant on this person\'s behalf">✦ via AI</span>' : ''}<span class="time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at)}</span>${m.edited_at ? '<span class="edited" title="Edited ' + fullTime(m.edited_at) + '">(edited)</span>' : ''}${m.pinned ? '<span class="pin-badge" title="Pinned">📌 Pinned</span>' : ''}${tchip}</div>`}
-      ${m.urgent ? '<div class="urgent-line"><span class="urgent-badge" title="Marked urgent by the sender">🚨 URGENT</span></div>' : ''}${body}${decisionLine(m, ctx)}${status}${reactions}${thread}
+      ${m.urgent ? '<div class="urgent-line"><span class="urgent-badge" title="Marked urgent by the sender">🚨 URGENT</span></div>' : ''}${body}${status}${reactions}${thread}
     </div>${actions}</div>`;
 }
 function messageListHtml(list, opts = {}) {
@@ -797,7 +798,7 @@ function autoresize(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(t
 
 function findMsg(id) {
   id = Number(id);
-  return allLocal().find((m) => m.id === id) || S.messages.find((m) => m.id === id) || (S.thread && (S.thread.root.id === id ? S.thread.root : S.thread.replies.find((m) => m.id === id))) || S.pins.find((m) => m.id === id);
+  return allLocal().find((m) => m.id === id) || S.messages.find((m) => m.id === id) || (S.thread && (S.thread.root.id === id ? S.thread.root : S.thread.replies.find((m) => m.id === id))) || S.pins.find((m) => m.id === id) || (S.decisions.find((x) => x.message.id === id) || {}).message;
 }
 
 // ------------------------------------------------------------------ composer helpers
@@ -867,7 +868,7 @@ function msgMenu(btn, id) {
     <hr>
     <button data-action="remind" data-id="${m.id}">⏰ ${reminderFor(m.id) ? `Reminder: ${whenLabel(reminderFor(m.id).remind_at)}` : 'Remind me'}</button>
     ${m.poll && mine ? `<button data-action="poll-close" data-id="${m.id}" data-closed="${m.poll.closed ? 0 : 1}">📊 ${m.poll.closed ? 'Reopen poll' : 'End poll'}</button>` : ''}
-    <button data-action="${m.decision ? 'undecide' : 'decide'}" data-id="${m.id}">☑️ ${m.decision ? 'Remove from Decisions' : 'Mark as decided'}</button>
+    <button data-action="${m.decision ? 'decision-edit' : 'decide'}" data-id="${m.id}">🤝 ${m.decision ? 'Edit decision' : 'Mark as decided'}</button>
     <button data-action="pin" data-id="${m.id}">📌 ${m.pinned ? 'Unpin' : 'Pin to topic'}</button>
     <button data-action="to-idea" data-id="${m.id}">💡 Turn into idea</button>
     <button data-action="to-note" data-id="${m.id}">📝 Save to a note</button>
@@ -1270,7 +1271,7 @@ function searchModal() {
   const snip = (text, t) => { const i = Math.max(0, text.toLowerCase().indexOf(t.toLowerCase())); return text.slice(Math.max(0, i - 40), i + 120).replace(/\s+/g, ' '); };
   const paint = () => $$('.sr-item', m).forEach((el, i) => { el.classList.toggle('sel', i === sel); if (i === sel) el.scrollIntoView({ block: 'nearest' }); });
   const setText = (v) => { input.value = v; input.focus(); input.setSelectionRange(v.length, v.length); run(); };
-  const PAGES = [['⚡', 'New', '#/new'], ['⏰', 'Later', '#/later'], ['📝', 'All notes', '#/notes'], ['💡', 'Ideas board', '#/ideas'], ['✦', 'Idea map', '#/map'], ['📅', 'Calendar', '#/calendar'], ['📌', 'Pinned', '#/pins'], ['☑️', 'Decisions', '#/decisions'], ['⚙️', 'Account and settings', '#/account']];
+  const PAGES = [['⚡', 'New', '#/new'], ['⏰', 'Later', '#/later'], ['📝', 'All notes', '#/notes'], ['💡', 'Ideas board', '#/ideas'], ['✦', 'Idea map', '#/map'], ['📅', 'Calendar', '#/calendar'], ['📌', 'Pinned', '#/pins'], ['🤝', 'Decisions', '#/decisions'], ['⚙️', 'Account and settings', '#/account']];
   const go = (href) => () => { location.hash = href; };
   const fill = (key, name) => Object.assign(() => setText(`${input.value.replace(/\S*$/, '')}${key}:${quote(name)} `), { stay: true });
   const group = (title, rows) => { if (!rows.length) return ''; return `<div class="sr-group">${title}</div>${rows.map(([act, html, meta = '']) => { items.push(act); return `<button type="button" class="sr-item" data-i="${items.length - 1}"><span class="snip">${html}</span>${meta ? `<span class="meta">${meta}</span>` : ''}</button>`; }).join('')}`; };

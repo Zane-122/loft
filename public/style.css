@@ -1414,20 +1414,15 @@ html[data-theme="highcontrast"] .btn, html[data-theme="highcontrast"] .msg, html
   .avatar.xl { width: 84px; height: 84px; border-radius: 22px; font-size: 34px; } .me-gear { width: 44px; height: 44px; font-size: 19px; }
 }
 
-/* decisions */
-.decided-line { margin: 4px 0 2px; }
-.decided-badge { display: inline-block; font-size: 12px; font-weight: 600; background: var(--ok-soft); color: var(--ok-text); padding: 2px 8px; border-radius: 7px; text-decoration: none; }
-.decided-badge.old { background: var(--bg-soft); color: var(--muted); font-weight: 500; }
-.decide-hint { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--muted); border: 1px dashed var(--line); border-radius: 9px; padding: 2px 3px 2px 9px; }
-.decide-hint button { border: 0; background: none; font-size: 12.5px; font-weight: 600; color: var(--accent-text); padding: 3px 7px; border-radius: 7px; }
-.decide-hint button.x { color: var(--muted); font-weight: 400; }
-.decide-hint button:hover { background: var(--bg-hover); }
-.dec-find { width: 100%; margin-bottom: 12px; }
-.dec-item > .btn { align-self: flex-start; flex: none; }
-.dec-item .new-main { flex: 1; min-width: 0; }
-.dec-title { font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
-.dec-meta { font-size: 12.5px; margin-top: 4px; }
-.dec-item.old .dec-title { text-decoration: line-through; font-weight: 500; color: var(--muted); }
-.dec-old summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--muted); padding: 10px 4px; }
-.dec-hint { margin: -6px 0 0; }
-@media (max-width: 720px) { .decide-hint button { padding: 8px 10px; font-size: 14px; } .decide-hint { font-size: 13.5px; } .dec-old summary { padding: 14px 4px; } }
+/* decisions: message rows, the Ideas board's bar and reaction pills; only what those don't cover is here */
+.dec-chip { text-decoration: none; color: inherit; font-size: 12.5px; }
+.dec-chip.old { opacity: .75; } .dec-chip.old span { font-weight: 500; }
+.dec-no { border: 0; background: none; color: var(--muted); font-size: 12px; padding: 0 7px; border-radius: 8px; }
+.dec-no:hover { background: var(--bg-hover); color: var(--text); }
+.dec-side { color: var(--muted); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.msg.dec.old .body { color: var(--muted); text-decoration: line-through; }
+.dec-newer { text-decoration: none; }
+#decisions { padding-top: 10px; } #decisions .msg:first-child .msg-actions { top: -8px; } /* or the bar above cuts them off */
+.dec-bar { display: flex; align-items: center; gap: 12px; }
+.dec-bar input { width: 240px; margin-left: auto; padding: 5px 10px; font-size: 13px; }
+@media (max-width: 720px) { .dec-bar { flex-wrap: wrap; } .dec-bar input { width: 100%; margin: 0; padding: 9px 12px; } .dec-no { padding: 0 12px; font-size: 14px; } .dec-chip { font-size: 13.5px; } }

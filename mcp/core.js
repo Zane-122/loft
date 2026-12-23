@@ -452,7 +452,7 @@ export function createMcp({ api, tz, base }) {
     },
     {
       name: 'list_decisions',
-      description: 'The team\'s decision log: what has been decided, by whom and when, newest first. Check it before proposing a plan, tool or direction so you do not suggest something already settled or ruled out. Read-only: only people can mark a message as decided (☑️ in the message\'s ⋯ menu), so if you spot a missing one, point to its [msg id].',
+      description: 'The team\'s decision log: what has been decided, by whom and when, newest first. Check it before proposing a plan, tool or direction so you do not suggest something already settled or ruled out. Read-only: only people can mark a message as decided (🤝 in the message\'s ⋯ menu), so if you spot a missing one, point to its [msg id].',
       inputSchema: { type: 'object', properties: { topic: { ...topicArg, description: `${topicArg.description}. Omit for every topic` }, include_replaced: { type: 'boolean', description: 'Also list older decisions that a newer one replaced. Default false' } } },
       annotations: RO,
       async run({ topic, include_replaced = false }) {
