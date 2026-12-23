@@ -890,14 +890,14 @@ function sendScheduled(r) {
   return message;
 }
 route('POST', '/api/scheduled/:id/send', ({ params, user }) => ({ message: sendScheduled(mySched(params.id, user)) }));
-// ---- Schedules: things that happen by themselves, once or again and again. Private to the person who made them ----
+// ---- Schedules ("plans" in the app): things that happen by themselves, once or again and again. Private to the person who made them ----
 // remind = a private reminder, post = a message in a topic, ask = a task for their own AI. The server does the first two.
 // An "ask" waits until the Loft desktop app on their computer picks it up, because that is where their AI is signed in.
 const PLAN_KINDS = ['remind', 'post', 'ask'], PLAN_AGENTS = { claude: 'Claude', chat: 'Chat' };
 const CLAIM_MS = 10 * 60_000; // how long the desktop app has to finish before the task is offered again
 const planOut = (r) => ({ id: r.id, kind: r.kind, text: r.text, topic_id: r.topic_id, topic_name: r.topic_id ? q('SELECT name FROM topics WHERE id = ?').get(r.topic_id).name : null, agent: r.agent, made_by: r.made_by,
-  repeat: r.repeat, date: r.date, days: r.days, dom: r.dom, time: r.time, tz: r.tz, next_at: r.next_at, paused: !!r.paused, waiting: !!r.waiting_at, running: !!r.claimed_at, ready_at: r.ready_at, result: r.result, last_at: r.last_at, error: r.error });
-const myPlan = (id, user) => q('SELECT * FROM schedules WHERE id = ? AND user_id = ?').get(Number(id), user.id) || fail(404, 'Schedule not found');
+  repeat: r.repeat, date: r.date, days: r.days, dom: r.dom, time: r.time, tz: r.tz, next_at: r.next_at, paused: !!r.paused, waiting: r.waiting_at, running: !!r.claimed_at, ready_at: r.ready_at, result: r.result, last_at: r.last_at, error: r.error });
+const myPlan = (id, user) => q('SELECT * FROM schedules WHERE id = ? AND user_id = ?').get(Number(id), user.id) || fail(404, 'Plan not found');
 function planFrom(body, old = {}, viaAgent = null) {
   const kind = body.kind ?? old.kind;
   if (!PLAN_KINDS.includes(kind)) fail(400, 'kind must be remind, post or ask');
@@ -927,7 +927,7 @@ const firstRun = (p) => { const at = nextRun(p, now()); return p.repeat === 'onc
 const planChanged = (user, r, viaAi, what) => { sendToUser(user.id, 'later.changed'); if (viaAi) sendToUser(user.id, 'schedule.by_ai', { what, text: r.text.slice(0, 80) }); };
 route('POST', '/api/schedules', ({ req, user, body, viaAi }) => {
   const by = viaAi ? agentOf(req, viaAi) || 'AI' : null, p = planFrom(body, {}, by), at = firstRun(p);
-  if (q('SELECT COUNT(*) c FROM schedules WHERE user_id = ?').get(user.id).c >= 50) fail(400, 'You already have 50 schedules. Delete one first');
+  if (q('SELECT COUNT(*) c FROM schedules WHERE user_id = ?').get(user.id).c >= 50) fail(400, 'You already have 50 plans. Delete one first');
   const id = q(`INSERT INTO schedules (user_id, made_by, next_at, created_at, ${PLAN_COLS.join(', ')}) VALUES (?, ?, ?, ?, ${PLAN_COLS.map(() => '?').join(', ')})`)
     .run(user.id, by, at, now(), ...PLAN_COLS.map((c) => p[c])).lastInsertRowid;
   const r = myPlan(id, user); planChanged(user, r, viaAi, 'added');
