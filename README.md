@@ -88,6 +88,7 @@ Send the invite link. Teammates either open it in a browser, or install the desk
 | **Messages** | Markdown with a formatting bar (⌘B, ⌘I, ⌘E, ⌘K), @mention and #topic suggestions as you type, quick reactions on hover, edit (↑ edits your last one), delete, pin, copy a link to a message. Messages appear the moment you send them (with Try again if the network drops), unsent text is kept per topic, you see who is typing, a red **New** line marks where you left off, and a button takes you back to the newest messages. |
 | **Remind me** | ⏰ in a message's menu brings it back when you can deal with it: in an hour, tomorrow morning, or any time you pick. You get a notification (and a push on iPhone), and it waits on your private **Later** page until you mark it done. |
 | **Send later** | Write a message, tap 🕒 and pick when it goes out. It is sent by the server, so your computer can be off. Edit, send now or cancel it from **Later**. |
+| **Decisions** | ☑️ **Mark as decided** in a message's menu saves it to one page with who, when and a link back. Loft also offers it under messages that sound like a decision. A new decision can replace an old one, which stays crossed out. Your AI can read the log, but only people can change it. |
 | **Polls** | 📊 in the message box asks the team a question with 2 to 10 choices. One tap to vote, live results, and you can end it when it's settled. |
 | **Message → Idea / Note** | 💡 turns a message into an idea card linked to its source. 📝 quotes it into a note. |
 | **Notes** | Shared Markdown docs with live autosave. If two edits clash you get a banner to resolve it. Clickable checklists. |
@@ -98,7 +99,7 @@ Send the invite link. Teammates either open it in a browser, or install the desk
 | **On your phone** | The web app has a phone layout (slide-out menu, bottom sheets, touch actions, pinch-zoom on the idea map) and installs from Safari with **Share → Add to Home Screen**. A native iOS app is in `ios/` (see `ios/README.md`). |
 | **Calendar** | A team calendar (📅 in the sidebar) plus a Calendar tab in each topic. Month and week views. Drag across days (or hours in week view) to create an event, drag an event to move it, drag its edge to make it longer; every change can be undone. Multi-day events show as one bar. Click an event for a quick card (edit, duplicate, delete). Keys: T today, ←/→, M/W, N new. Events added or changed by AI are marked ✦. |
 | **Ideas board** | New → Exploring → Doing → Done / Parked. Drag cards between columns and upvote them. |
-| **Search & jump** | ⌘K / Ctrl+K jumps to any topic, page or person, and searches messages, notes and ideas. Narrow it with `from:zane`, `in:product`, `has:image`, `has:file`, `has:link` or `has:poll`. |
+| **Search & jump** | ⌘K / Ctrl+K jumps to any topic, page or person, and searches messages, notes and ideas. Narrow it with `from:zane`, `in:product`, `has:image`, `has:file`, `has:link`, `has:decision` or `has:poll`. |
 | **Pictures** | Images show right in the chat. Click for a full-screen viewer: arrow keys or swipe for the next one, click to zoom. |
 | **Account page** | Click your name: photo, colour, name, status, notifications, theme, connected AIs and your sign-in key. **New key** signs out your other devices and AIs if a key leaks. |
 | **Status** | Set "🎧 Focusing" for an hour (under your name) and optionally pause your notifications. It ends by itself, and urgent messages still get through. |
@@ -118,7 +119,7 @@ In the app, click **✦ Connect AI**. It shows ready-to-copy setup for each opti
   ```
 - **Other AI apps that only run local MCP servers:** download `loft-mcp.js`, a small bridge that just forwards to `/mcp`, so it never needs updating. Point the app at `node /full/path/to/loft-mcp.js`.
 
-**Tools:** `list_topics`, `read_topic`, `read_thread`, `get_activity`, `search`, `post_message` (also schedules messages and starts polls), `remind_me`, `list_later`, `create_topic`, `list_notes`, `read_note`, `create_note`, `update_note`, `list_ideas`, `create_idea`, `update_idea`, `read_pdf`, `attach_pdf`, `get_upload_link`, `list_events`, `create_event`, `update_event`, `delete_event`, `pin_message`
+**Tools:** `list_topics`, `read_topic`, `read_thread`, `get_activity`, `search`, `post_message` (also schedules messages and starts polls), `remind_me`, `list_later`, `list_decisions`, `create_topic`, `list_notes`, `read_note`, `create_note`, `update_note`, `list_ideas`, `create_idea`, `update_idea`, `read_pdf`, `attach_pdf`, `get_upload_link`, `list_events`, `create_event`, `update_event`, `delete_event`, `pin_message`
 **Prompts:** `summarize_topic`, `catch_me_up`, `organize_ideas`, `meeting_notes`, `schedule_from_chat`
 
 **Reading PDFs:** `read_pdf` returns the text of any attached PDF, page by page, by file id (shown as `[file N]` in messages), message id or link. Long PDFs come back in parts. Scanned PDFs have no text to extract, so the AI gets the PDF itself instead, if its app supports that.
