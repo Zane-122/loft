@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createMcp } from './mcp/core.js';
 import { markdownToPdf } from './pdf.js';
 import { createApns } from './push.js';
+import { applyOp, framePage, liveProblem, LIVE_CSP, LIVE_MAX } from './live.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4321);
@@ -209,6 +210,22 @@ CREATE TABLE IF NOT EXISTS polls (
   multi INTEGER NOT NULL DEFAULT 0,
   closed INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS live_messages (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  key TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  html TEXT NOT NULL,
+  height INTEGER,
+  state TEXT NOT NULL DEFAULT '{}',
+  v INTEGER NOT NULL DEFAULT 1,
+  seq INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS live_people (
+  message_id INTEGER NOT NULL REFERENCES live_messages(message_id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  mine TEXT NOT NULL,
+  PRIMARY KEY (message_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS poll_votes (
   message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -327,6 +344,8 @@ function hydrateMessages(rows) {
     multi: !!p.multi, closed: !!p.closed, voters: new Set(votes.filter((v) => v.message_id === p.message_id).map((v) => v.user_id)).size,
     options: JSON.parse(p.options).map((text, i) => ({ text, votes: votes.filter((v) => v.message_id === p.message_id && v.option === i).map((v) => ({ id: v.user_id, name: v.name, color: v.color })) })),
   };
+  const lives = new Map(q(`SELECT message_id, key, title, height, v, seq FROM live_messages WHERE message_id IN (${ph})`).all(...ids)
+    .map((l) => [l.message_id, { title: l.title, url: `/live/${l.key}`, height: l.height, v: l.v, seq: l.seq }]));
   // Who replied in each thread (most recent first), for the avatars on the thread link.
   const repliers = new Map();
   for (const x of q(`SELECT m.parent_id, u.id, u.name, u.color, MAX(m.id) AS last FROM messages m JOIN users u ON u.id = m.user_id
@@ -349,7 +368,7 @@ function hydrateMessages(rows) {
       created_at: r.created_at, edited_at: r.edited_at,
       reply_count: rep ? rep.c : 0, last_reply_at: rep ? rep.last : null, reply_users: (repliers.get(r.id) || []).slice(0, 5), reactions,
       attachments: files.filter((f) => f.message_id === r.id).map(fileOut),
-      poll: pollOut(polls.get(r.id)) || null,
+      poll: pollOut(polls.get(r.id)) || null, live: lives.get(r.id) || null,
     };
   });
 }
@@ -639,11 +658,12 @@ function checkMessage({ user, topic, parentRef, attachmentIds }) {
   }
   return { attach, parentId };
 }
-function createMessage({ user, topic, parentId, text, urgent, attach, viaAi, agent, poll }) {
+function createMessage({ user, topic, parentId, text, urgent, attach, viaAi, agent, poll, live }) {
   const id = q('INSERT INTO messages (topic_id, parent_id, user_id, body, via_ai, agent, urgent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     .run(topic.id, parentId, user.id, text, viaAi ? 1 : 0, agent, urgent ? 1 : 0, now()).lastInsertRowid;
   for (const f of attach) q('UPDATE files SET message_id = ? WHERE id = ?').run(id, f.id);
   if (poll) q('INSERT INTO polls (message_id, options, multi) VALUES (?, ?, ?)').run(id, JSON.stringify(poll.options), poll.multi ? 1 : 0);
+  if (live) q('INSERT INTO live_messages (message_id, key, title, html, height, state) VALUES (?, ?, ?, ?, ?, ?)').run(id, crypto.randomBytes(24).toString('base64url'), live.title, live.html, live.height, JSON.stringify(live.state));
   const message = getMessage(id);
   broadcast('message.created', { message });
   if (parentId) broadcast('message.updated', { message: getMessage(parentId) });
@@ -665,8 +685,10 @@ route('POST', '/api/topics/:topic/messages', ({ req, params, user, body, viaAi }
   const topic = resolveTopic(params.topic);
   const { attach, parentId } = checkMessage({ user, topic, parentRef: body.parent_id, attachmentIds: attachmentIdsOf(body) });
   const poll = pollFrom(body.poll);
-  const text = str(body.body, 10000, 'body', { required: !attach.length || !!poll }) || '';
-  return { message: createMessage({ user, topic, parentId, text, urgent: body.urgent === true, attach, viaAi, agent: agentOf(req, viaAi), poll }) };
+  const live = liveFrom(body.live, viaAi);
+  if (live && poll) fail(400, 'A living message cannot also be a poll');
+  const text = str(body.body, 10000, 'body', { required: !live && (!attach.length || !!poll) }) || (live ? live.title : '');
+  return { message: createMessage({ user, topic, parentId, text, urgent: body.urgent === true, attach, viaAi, agent: agentOf(req, viaAi), poll, live }) };
 });
 route('POST', '/api/messages/:id/vote', ({ params, user, body, viaAi }) => {
   if (viaAi) fail(403, 'Only people can vote in a poll');
@@ -692,6 +714,63 @@ route('POST', '/api/messages/:id/poll/close', ({ params, user, body }) => {
   q('UPDATE polls SET closed = ? WHERE message_id = ?').run(body.closed === false ? 0 : 1, m.id);
   const message = getMessage(m.id);
   broadcast('message.updated', { message });
+  return { message };
+});
+
+// ---- Living messages: small live cards only an AI can make (see live.js). People use them; the server keeps what they enter. ----
+const LIVE_STATE_MAX = 64_000, LIVE_MINE_MAX = 8_000;
+const liveCode = (v) => { const html = str(v, LIVE_MAX, 'html', { required: true }), bad = liveProblem(html); if (bad) fail(400, bad); return html; };
+const liveHeight = (v) => (v == null || v === 0 ? null : Number.isFinite(v) ? Math.round(Math.min(640, Math.max(60, v))) : fail(400, 'height must be a number of pixels'));
+const liveKey = (k) => (typeof k === 'string' && k && k.length <= 64 && k !== '__proto__' ? k : fail(400, 'A key must be 1 to 64 characters'));
+function liveValues(v) {
+  if (v == null) return {};
+  if (typeof v !== 'object' || Array.isArray(v)) fail(400, 'state must be an object');
+  Object.keys(v).forEach(liveKey); if (JSON.stringify(v).length > LIVE_STATE_MAX) fail(400, 'state is too big');
+  return v;
+}
+function liveFrom(l, viaAi) {
+  if (l == null) return null;
+  if (!viaAi) fail(403, 'Only an AI can make a living message');
+  return { title: str(l.title, 120, 'title', { required: true }), html: liveCode(l.html), height: liveHeight(l.height), state: liveValues(l.state) };
+}
+const liveRow = (id) => q('SELECT * FROM live_messages WHERE message_id = ?').get(Number(id)) || fail(404, 'That message is not a living message');
+const liveState = (l) => ({ seq: l.seq, state: JSON.parse(l.state), everyone: q(`SELECT p.mine, u.id, u.name, u.color FROM live_people p JOIN users u ON u.id = p.user_id WHERE p.message_id = ? ORDER BY u.name`)
+  .all(l.message_id).map((p) => ({ id: p.id, name: p.name, color: p.color, mine: JSON.parse(p.mine) })) });
+function liveChanged(id) { const l = liveRow(id), out = { id: l.message_id, ...liveState(l) }; broadcast('live.changed', out); return out; }
+route('GET', '/api/messages/:id/live', ({ params, query }) => {
+  const l = liveRow(params.id);
+  return { id: l.message_id, title: l.title, height: l.height, v: l.v, ...liveState(l), ...(query.get('html') ? { html: l.html } : {}) };
+});
+route('POST', '/api/messages/:id/live', ({ params, user, body, viaAi }) => {
+  if (viaAi) fail(403, 'Only people can press things in a living message');
+  const l = liveRow(params.id), op = { do: body.do, key: liveKey(body.key), value: body.value ?? null };
+  if (!['set', 'add', 'push', 'mine'].includes(op.do)) fail(400, 'Unknown change');
+  if (op.do === 'add' && !Number.isFinite(op.value)) fail(400, 'add needs a number');
+  const had = q('SELECT mine FROM live_people WHERE message_id = ? AND user_id = ?').get(l.message_id, user.id);
+  const state = JSON.parse(l.state), mine = had ? JSON.parse(had.mine) : {};
+  applyOp(state, mine, op);
+  const s = JSON.stringify(state), p = JSON.stringify(mine);
+  if (s === l.state && p === (had ? had.mine : '{}')) return { id: l.message_id, ...liveState(l) }; // nothing new: nobody needs telling
+  if (s.length > LIVE_STATE_MAX || p.length > LIVE_MINE_MAX) fail(400, 'This card is full');
+  q('UPDATE live_messages SET state = ?, seq = seq + 1 WHERE message_id = ?').run(s, l.message_id);
+  if (op.do === 'mine') q('INSERT INTO live_people (message_id, user_id, mine) VALUES (?, ?, ?) ON CONFLICT(message_id, user_id) DO UPDATE SET mine = excluded.mine').run(l.message_id, user.id, p);
+  return liveChanged(l.message_id);
+});
+route('PATCH', '/api/messages/:id/live', ({ params, user, body, viaAi }) => {
+  if (!viaAi) fail(403, 'Only an AI can change a living message');
+  const m = getMessage(params.id), l = liveRow(params.id);
+  if (m.user.id !== user.id) fail(403, 'You can only change living messages your own AI made');
+  const title = body.title == null ? l.title : str(body.title, 120, 'title', { required: true }), html = body.html == null ? l.html : liveCode(body.html);
+  const height = body.height === undefined ? l.height : liveHeight(body.height);
+  const state = body.reset === true ? {} : JSON.parse(l.state);
+  for (const [k, v] of Object.entries(liveValues(body.state))) applyOp(state, {}, { do: 'set', key: k, value: v });
+  if (JSON.stringify(state).length > LIVE_STATE_MAX) fail(400, 'state is too big');
+  const text = body.text == null ? (m.body === l.title ? title : m.body) : str(body.text, 10000, 'text') || title;
+  if (body.reset === true) q('DELETE FROM live_people WHERE message_id = ?').run(m.id);
+  q('UPDATE live_messages SET title = ?, html = ?, height = ?, state = ?, v = ?, seq = seq + 1 WHERE message_id = ?').run(title, html, height, JSON.stringify(state), l.v + (html !== l.html || height !== l.height ? 1 : 0), m.id);
+  if (text !== m.body) q('UPDATE messages SET body = ? WHERE id = ?').run(text, m.id);
+  liveChanged(m.id);
+  const message = getMessage(m.id); broadcast('message.updated', { message });
   return { message };
 });
 
@@ -1511,6 +1590,7 @@ const HAS = {
   image: "EXISTS (SELECT 1 FROM files fl WHERE fl.message_id = m.id AND fl.mime LIKE 'image/%')",
   link: "(m.body LIKE '%http://%' OR m.body LIKE '%https://%')",
   poll: 'EXISTS (SELECT 1 FROM polls pl WHERE pl.message_id = m.id)',
+  live: 'EXISTS (SELECT 1 FROM live_messages lm WHERE lm.message_id = m.id)',
 };
 route('GET', '/api/search', ({ query }) => {
   const { term, f } = searchFilters(str(query.get('q'), 200, 'q', { required: true }));
@@ -1615,6 +1695,15 @@ const server = http.createServer(async (req, res) => {
       res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.writeHead(200, { 'Content-Type': p.mime, 'Content-Length': p.data.length, 'Cache-Control': 'private, max-age=31536000, immutable' });
       return res.end(p.data);
+    }
+    const lv = url.pathname.match(/^\/live\/([A-Za-z0-9_-]{32})$/);
+    if (lv) {
+      const l = q('SELECT * FROM live_messages WHERE key = ?').get(lv[1]);
+      if (!l) return send(res, 404, { error: 'Not found' });
+      res.setHeader('Content-Security-Policy', LIVE_CSP); res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      const people = q('SELECT id, name, color FROM users ORDER BY name').all();
+      return res.end(framePage({ title: l.title, height: l.height, people, ...liveState(l) }, l.html));
     }
     const fm = url.pathname.match(/^\/files\/([A-Za-z0-9_-]{20,})\/[^/]+$/);
     if (fm && req.method === 'GET') {

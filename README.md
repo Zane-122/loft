@@ -94,12 +94,13 @@ Send the invite link. Teammates either open it in a browser, or install the desk
 | **PDF attachments** | Attach PDFs to any message with 📎 or by dropping them on the message box (up to 25 MB, 10 per message). They open in the browser's PDF viewer. The AI can read PDFs anyone attached and can attach its own, including turning a summary or report into a PDF. |
 | **Your own AI in Loft** | In the desktop app, open ✦ Connect AI and switch on `@claude` (Claude Code) and/or `@chat` (OpenAI's Codex CLI). Then write `@claude …` or `@chat …` in any message: your own AI, signed in on your computer (no API key), reads what it needs through Loft's tools and replies in the thread as **“Zane's Claude”** / **“Zane's Chat”** (your name, its own ✦ avatar), not as you. Only your own messages can trigger it and it works while the app is open. Claude gets Loft's tools only; Codex also has read-only access to files on your computer. |
 | **Catch me up** | In the desktop app, press ✦ Catch me up on the New page. Your own AI reads what you missed and lists what's waiting on you, what was decided and what changed, each linked to its message. Only you see it, and for this it gets a key that can read but not post. |
+| **Living messages** | Ask an AI for something live and it posts a small working card in the chat: *“@claude make a countdown to our launch”*, *“a tic tac toe board”*, *“let everyone pick a lunch order”*. Everyone sees and uses the same card and it updates for the whole team at once. Ask again to change it, or ask what people answered. Only AIs can make them. Each card runs sealed off: no internet, and no access to your account or keys. |
 | **Ideas board assignees** | Assign any idea to one or more teammates (in the idea's dialog). Cards show their avatars, and a filter switches between Everyone, Mine and Unassigned. The AI can assign and filter too. |
 | **Idea map** | A living graph of how the team's ideas connect: each idea is a glowing node (bigger = more important) and related ideas are joined by weighted links (thicker = more related, with a short reason). Click a node to see what it connects to and the messages it came from. Nobody edits it by hand: press **Update with AI** (desktop app, uses your own Claude), type `@claude update the idea map`, or ask any connected AI (the `update_idea_map` prompt and the `get_idea_map`, `unmapped_messages` and `update_idea_map` tools). The AI only looks at messages the map hasn't used yet. |
 | **On your phone** | The web app has a phone layout (slide-out menu, bottom sheets, touch actions, pinch-zoom on the idea map) and installs from Safari with **Share → Add to Home Screen**. A native iOS app is in `ios/` (see `ios/README.md`). |
 | **Calendar** | A team calendar (📅 in the sidebar) plus a Calendar tab in each topic. Month and week views. Drag across days (or hours in week view) to create an event, drag an event to move it, drag its edge to make it longer; every change can be undone. Multi-day events show as one bar. Click an event for a quick card (edit, duplicate, delete). Keys: T today, ←/→, M/W, N new. Events added or changed by AI are marked ✦. |
 | **Ideas board** | New → Exploring → Doing → Done / Parked. Drag cards between columns and upvote them. |
-| **Search & jump** | ⌘K / Ctrl+K jumps to any topic, page or person, and searches messages, notes and ideas. Narrow it with `from:zane`, `in:product`, `has:image`, `has:file`, `has:link` or `has:poll`. |
+| **Search & jump** | ⌘K / Ctrl+K jumps to any topic, page or person, and searches messages, notes and ideas. Narrow it with `from:zane`, `in:product`, `has:image`, `has:file`, `has:link`, `has:poll` or `has:live`. |
 | **Pictures** | Images show right in the chat. Click for a full-screen viewer: arrow keys or swipe for the next one, click to zoom. |
 | **Account page** | Click your name: photo, colour, name, status, notifications, theme, connected AIs and your sign-in key. **New key** signs out your other devices and AIs if a key leaks. |
 | **Status** | Set "🎧 Focusing" for an hour (under your name) and optionally pause your notifications. It ends by itself, and urgent messages still get through. |
@@ -119,7 +120,7 @@ In the app, click **✦ Connect AI**. It shows ready-to-copy setup for each opti
   ```
 - **Other AI apps that only run local MCP servers:** download `loft-mcp.js`, a small bridge that just forwards to `/mcp`, so it never needs updating. Point the app at `node /full/path/to/loft-mcp.js`.
 
-**Tools:** `list_topics`, `read_topic`, `read_thread`, `get_activity`, `search`, `post_message` (also schedules messages and starts polls), `remind_me`, `list_later`, `create_topic`, `list_notes`, `read_note`, `create_note`, `update_note`, `list_ideas`, `create_idea`, `update_idea`, `read_pdf`, `attach_pdf`, `get_upload_link`, `list_events`, `create_event`, `update_event`, `delete_event`, `pin_message`
+**Tools:** `list_topics`, `read_topic`, `read_thread`, `get_activity`, `search`, `post_message` (also schedules messages and starts polls), `post_live_message`, `read_live_message`, `update_live_message`, `remind_me`, `list_later`, `create_topic`, `list_notes`, `read_note`, `create_note`, `update_note`, `list_ideas`, `create_idea`, `update_idea`, `read_pdf`, `attach_pdf`, `get_upload_link`, `list_events`, `create_event`, `update_event`, `delete_event`, `pin_message`
 **Prompts:** `summarize_topic`, `catch_me_up`, `organize_ideas`, `meeting_notes`, `schedule_from_chat`
 
 **Reading PDFs:** `read_pdf` returns the text of any attached PDF, page by page, by file id (shown as `[file N]` in messages), message id or link. Long PDFs come back in parts. Scanned PDFs have no text to extract, so the AI gets the PDF itself instead, if its app supports that.
@@ -173,6 +174,7 @@ npm run dist
 server.js             API, SQLite storage, live events, MCP download
 public/               web app (also what the desktop app shows)
 pdf.js                Markdown → PDF writer (no dependencies)
+live.js               living messages: checks a card's code and seals it off
 mcp/core.js           MCP tools and prompts, served by server.js at /mcp
 mcp/loft-mcp.js       stdio bridge to /mcp for local-only AI apps (zero deps)
 desktop/              Electron app: main.js, preload.js, setup screen, icon
