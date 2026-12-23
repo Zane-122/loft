@@ -770,9 +770,14 @@ route('PATCH', '/api/messages/:id/live', ({ params, user, body, viaAi }) => {
   q('UPDATE live_messages SET title = ?, html = ?, height = ?, state = ?, v = ?, seq = seq + 1 WHERE message_id = ?').run(title, html, height, JSON.stringify(state), l.v + (html !== l.html || height !== l.height ? 1 : 0), m.id);
   if (text !== m.body) q('UPDATE messages SET body = ? WHERE id = ?').run(text, m.id);
   liveChanged(m.id);
-  const message = getMessage(m.id); broadcast('message.updated', { message });
+  const message = getMessage(m.id); broadcast('message.updated', { message, by_ai: true });
   return { message };
 });
+// The cards this person's own AI made lately, so it can change one instead of making it twice.
+route('GET', '/api/me/live', ({ user }) => ({
+  cards: q(`SELECT m.id, l.title, t.name topic_name, m.created_at FROM live_messages l JOIN messages m ON m.id = l.message_id JOIN topics t ON t.id = m.topic_id
+    WHERE m.user_id = ? AND m.created_at > ? ORDER BY m.id DESC LIMIT 12`).all(user.id, now() - 30 * 86_400_000),
+}));
 
 // ---- Later: private reminders, and messages waiting to be sent ----
 function futureTime(v, field) {
@@ -879,15 +884,17 @@ route('GET', '/api/messages/:id/thread', ({ params }) => {
   const replies = hydrateMessages(q(`${MSG_SELECT} WHERE m.parent_id = ? ORDER BY m.id`).all(root.id));
   return { root, replies };
 });
-route('PATCH', '/api/messages/:id', ({ params, user, body }) => {
+route('PATCH', '/api/messages/:id', ({ params, user, body, viaAi }) => {
   const m = getMessage(params.id);
   if (body.body != null) {
     if (m.user.id !== user.id) fail(403, 'You can only edit your own messages');
+    if (viaAi && !m.via_ai) fail(403, 'An AI can only change messages an AI wrote. This one was typed by a person');
+    if (viaAi && m.live) fail(400, 'That is a living message: use update_live_message');
     q('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?').run(str(body.body, 10000, 'body', { required: true }), now(), m.id);
   }
   if (body.pinned != null) q('UPDATE messages SET pinned = ? WHERE id = ?').run(body.pinned ? 1 : 0, m.id);
   const message = getMessage(m.id);
-  broadcast('message.updated', { message });
+  broadcast('message.updated', { message, by_ai: viaAi && body.body != null });
   return { message };
 });
 route('DELETE', '/api/messages/:id', ({ params, user }) => {
