@@ -156,7 +156,7 @@ async function startApp() {
   refreshNewCount(); refreshLater();
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { syncCurrentChat(); refreshTopics(); markRead(); } });
   onRoute();
-  refreshAiStatus(); refreshAgents();
+  refreshAiStatus(); refreshAgents(); rescueTalk();
 }
 
 // ------------------------------------------------------------------ Your own AI in Loft (desktop app only)
@@ -173,6 +173,7 @@ async function refreshAgents() {
   if (!DESKTOP || !DESKTOP.agentStatus) return;
   S.agents = await DESKTOP.agentStatus().catch(() => null);
   if ($('#agents-local')) $('#agents-local').outerHTML = agentsLocalHtml();
+  talkPaint(); runTalks(); // something said may be waiting for the AI that was just turned on
 }
 function agentsLocalHtml() {
   if (!DESKTOP || !DESKTOP.agentStatus) return `<div id="agents-local" class="ai-local"><div><b>Talk to your AI right here in Loft</b></div><p class="muted small">Get the Loft desktop app and you can write <code>@claude …</code> (Claude) or <code>@chat …</code> (ChatGPT / OpenAI) in any topic or thread. Your own AI answers there as “${esc(S.me.name)}’s Claude” or “${esc(S.me.name)}’s Chat”.</p></div>`;
@@ -363,9 +364,11 @@ function handleEvent(ev) {
       break;
     }
     case 'note.changed': onNoteChanged(ev); refreshTopics(); break;
+    case 'note.talk': talkEvent(ev); break;
     case 'note.deleted':
       S.notes = S.notes.filter((n) => n.id !== ev.id); renderNotesList();
       if (S.note && S.note.id === ev.id) { S.note = null; S.noteDirty = false; toast('This note was deleted'); renderNoteEditor(); }
+      talkEvent({ deleted: ev.id });
       refreshTopics(); break;
     case 'idea.changed': {
       const inView = S.route.tab === 'ideas' && (!S.route.topicId || ev.idea.topic_id === S.route.topicId);
@@ -421,7 +424,7 @@ async function onRoute() {
   if (topic) S.lastTopicId = topic.id;
   $('#app').classList.remove('drawer');
   const sameView = prev.topicId === S.route.topicId && prev.tab === r.tab;
-  renderSidebar(); renderHeader(); renderTabbar();
+  renderSidebar(); renderHeader(); renderTabbar(); setTimeout(talkPaint);
   if (r.tab !== 'chat' && r.tab !== 'pins' && r.tab !== 'new' && r.tab !== 'later' && S.thread) closeThread();
   try {
     if (r.tab === 'chat') { if (!sameView) await loadChat(); }
@@ -1014,12 +1017,13 @@ async function loadNotes() {
 function renderNotesList() {
   const box = $('#notes-list'); if (!box) return;
   S.notes.sort((a, b) => b.updated_at - a.updated_at);
-  box.innerHTML = `<button class="btn primary" data-action="note-new">＋ New note</button>` + (S.notes.length ? S.notes.map((n) => `
+  box.innerHTML = `<div class="notes-new"><button class="btn primary" data-action="note-new">＋ New note</button><button class="btn" data-action="talk-new" title="Talk, and your AI turns it into a tidy note">🎙 Talk</button></div>` + (S.notes.length ? S.notes.map((n) => `
     <a class="note-item ${S.note && S.note.id === n.id ? 'active' : ''}" href="${noteHref(n)}" style="text-decoration:none;color:inherit">
       <span class="t">${esc(n.title || 'Untitled')}</span>
       <span class="x">${esc(plain(n.excerpt ?? (n.body || '').slice(0, 160)))}</span>
       <span class="meta">${n.via_ai ? '<span class="ai-badge">✦ AI</span>' : ''}${!S.route.topicId && n.topic_name ? `<span class="chip">#${esc(n.topic_name)}</span>` : ''}${ago(n.updated_at)}${n.updated_by ? ' · ' + esc(n.updated_by) : ''}</span>
     </a>`).join('') : '<p class="muted small" style="padding:8px">No notes yet. Notes are shared docs your whole team (and your AI) can edit.</p>');
+  talkPaint();
 }
 async function selectNote(id) {
   if (!id) {
@@ -1028,8 +1032,8 @@ async function selectNote(id) {
   }
   if (S.note && S.note.id === id) return;
   try {
-    const { note } = await api('GET', `/api/notes/${id}`);
-    S.note = note; S.noteDirty = false; S.noteConflict = null;
+    const { note, talks } = await api('GET', `/api/notes/${id}`);
+    S.note = note; S.noteDirty = false; S.noteConflict = null; noteOpened(talks);
     S.noteMode = note.body ? (S.noteMode || 'edit') : 'edit';
     renderNoteEditor(); renderNotesList();
   } catch (e) { fail(e); }
@@ -1044,6 +1048,7 @@ function renderNoteEditor() {
       <select data-note-topic style="width:auto;padding:3px 8px;font-size:12.5px">${topicOpts}</select>
       <span class="save-state" id="save-state"></span>
       <span class="spacer"></span>
+      <button class="btn sm" data-action="talk-here" title="Talk, and your AI works it into this note">🎙<span> Talk</span></button>
       <div class="seg"><button data-action="note-mode" data-mode="edit" class="${S.noteMode === 'edit' ? 'on' : ''}">Edit</button><button data-action="note-mode" data-mode="preview" class="${S.noteMode === 'preview' ? 'on' : ''}">Preview</button></div>
       <button class="btn ghost sm" data-action="note-copy-link" title="Copy a reference to paste in chat">🔗</button>
       <button class="btn ghost sm danger" data-action="note-delete" title="Delete note">🗑</button>
@@ -1051,12 +1056,14 @@ function renderNoteEditor() {
     <div id="note-banner"></div>
     <div class="note-scroll"><div class="note-inner">
       <input class="note-title" data-note-title placeholder="Untitled" maxlength="200">
+      <div id="note-talk"></div>
       ${S.noteMode === 'edit' ? `<textarea class="note-body" data-note-body placeholder="Start writing… Markdown works: # heading, - list, - [ ] task, **bold**"></textarea>` : `<div class="note-preview body" id="note-preview"></div>`}
+      <div id="note-said"></div>
     </div></div>`;
   $('[data-note-title]', box).value = n.title;
   if (S.noteMode === 'edit') $('[data-note-body]', box).value = n.body;
   else { $('#note-preview').innerHTML = md(n.body, { tasks: true }) || '<p class="muted">Empty note.</p>'; decorate($('#note-preview')); }
-  setSaveState(); renderConflict();
+  setSaveState(); renderConflict(); talkPaint();
 }
 function setSaveState(text, cls = '') {
   const el = $('#save-state'); if (!el || !S.note) return;

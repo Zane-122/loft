@@ -12,6 +12,7 @@
     "start": "electron .",
     "icon": "node scripts/make-icon.js",
     "pack": "electron-builder --dir",
+    "voice": "bash scripts/build-voice.sh",
     "dist": "electron-builder --publish never"
   },
   "devDependencies": {
@@ -26,6 +27,7 @@
       "main.js",
       "updater.js",
       "claude-runner.js",
+      "voice.js",
       "preload.js",
       "setup.html",
       "setup.js",
@@ -39,8 +41,19 @@
     },
     "mac": {
       "category": "public.app-category.productivity",
-    "hardenedRuntime": true,
-    "gatekeeperAssess": false,
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.inherit.plist",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Loft listens while you talk into a note, and writes down what you say."
+      },
+      "extraResources": [
+        {
+          "from": "build/voice",
+          "to": "voice"
+        }
+      ],
       "target": [
         {
           "target": "dmg",

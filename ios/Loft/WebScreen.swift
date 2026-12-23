@@ -68,7 +68,7 @@ struct WebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
-        config.applicationNameForUserAgent = "LoftiOS/1.2"
+        config.applicationNameForUserAgent = "LoftiOS/1.3"
         config.userContentController.add(context.coordinator, name: "loft")
         let web = LoftWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
@@ -99,6 +99,11 @@ struct WebView: UIViewRepresentable {
         let model: WebModel
         let onChangeServer: () -> Void
         init(server: URL, model: WebModel, onChangeServer: @escaping () -> Void) { self.server = server; self.model = model; self.onChangeServer = onChangeServer }
+        /// Talking into a note.
+        private lazy var voice = Voice { [weak self] message, done in
+            guard let web = self?.model.webView, let data = try? JSONSerialization.data(withJSONObject: message), let json = String(data: data, encoding: .utf8) else { return done(false) }
+            web.evaluateJavaScript("window.loftNativeVoice ? (window.loftNativeVoice(\(json)), true) : false") { result, _ in done(result as? Bool == true) }
+        }
 
         // The page can ask to switch workspace (the sign-in screen offers it inside the app).
         func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -107,6 +112,11 @@ struct WebView: UIViewRepresentable {
                     message.webView?.backgroundColor = c; message.webView?.scrollView.backgroundColor = c
                     NotificationCenter.default.post(name: .loftPageColor, object: c)
                 }
+                return
+            }
+            if let body = message.body as? String, body.hasPrefix("voice-") { // only the page itself, never something shown inside it
+                let from = message.frameInfo
+                if from.isMainFrame, from.securityOrigin.host == server.host { DispatchQueue.main.async { self.voice.handle(body) } }
                 return
             }
             switch message.body as? String {
@@ -140,6 +150,7 @@ struct WebView: UIViewRepresentable {
             return nil
         }
 
+        func webView(_ web: WKWebView, didCommit navigation: WKNavigation!) { DispatchQueue.main.async { self.voice.kill() } } // a new page knows nothing of the talk
         func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) { DispatchQueue.main.async { self.model.failure = nil } }
         func webView(_ web: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { fail(error) }
         func webView(_ web: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { fail(error) }

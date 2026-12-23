@@ -39,7 +39,7 @@ async function refreshLater() {
   try { S.later = await api('GET', '/api/later'); } catch { return; }
   renderLaterLink();
   if (S.route.tab === 'later') renderLater();
-  runPlans();
+  runPlans(); runTalks();
 }
 function renderLaterLink() {
   const L = S.later, b = $('#later-badge'); if (!b) return;
