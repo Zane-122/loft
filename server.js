@@ -217,6 +217,17 @@ CREATE TABLE IF NOT EXISTS poll_votes (
   PRIMARY KEY (message_id, user_id, option)
 );`);
 
+// The decision log: messages someone marked as decided, and "sounds like a decision" hints someone waved away.
+db.exec(`CREATE TABLE IF NOT EXISTS decisions (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  decided_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  text TEXT,
+  replaced_by INTEGER REFERENCES decisions(message_id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_decisions_replaced ON decisions(replaced_by);
+CREATE TABLE IF NOT EXISTS decision_skips (message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE);`);
+
 const now = () => Date.now();
 const q = (sql) => db.prepare(sql);
 
@@ -310,6 +321,23 @@ const publicUser = (u) => u && { id: u.id, name: u.name, color: u.color, photo: 
 const MSG_SELECT = `SELECT m.*, u.name AS user_name, u.color AS user_color, t.name AS topic_name
   FROM messages m JOIN users u ON u.id = m.user_id JOIN topics t ON t.id = m.topic_id`;
 
+// Does this message sound like something was just decided? Plain phrase matching, one sentence at a time.
+// It only ever offers a button, so it stays picky: questions, ifs and maybes don't count.
+const DECIDED_RE = new RegExp([
+  "\\b(?:let'?s|we'?ll|we will|we'?re|we are|i'?m|im) (?:just )?(?:go(?:ing)?|stick(?:ing)?) with\\b",
+  "\\blet'?s (?:not|use|switch to|move to|drop|scrap|ditch|skip|keep)\\b",
+  "\\b(?:we'?re|we are) (?:not (?:doing|using|building|going|shipping|adding)|switching to|dropping|scrapping|ditching)\\b",
+  "\\bwe(?: will not|'?ll not| won'?t) (?:be )?(?:do|use|build|ship|add|go)(?:ing)?\\b",
+  "\\b(?:we|we'?ve|we have|i'?ve|i|it'?s|it is|that'?s) (?:all |just |now |finally )?(?:decided|settled|agreed)\\b",
+  '\\bfinal (?:decision|answer|call)\\b', '^decision ?:', '^(?:ok(?:ay)?,? )?agreed[,:.!]? (?:\\S+ ){2,}\\S+',
+].join('|'), 'i');
+const HEDGE_RE = /\b(?:if|unless|until|maybe|perhaps|might|could|should we|not sure|haven'?t|hasn'?t|have not|has not|didn'?t|before we|once we)\b/i;
+function soundsDecided(body) {
+  const text = body.replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/`[^`\n]*`/g, ' x ').replace(/^\s*>.*$/gm, ' ').replace(/[*_~=#]+/g, '').replace(/[\u2018\u2019]/g, "'");
+  return (text.match(/[^.!?\n]+[.!?]*/g) || []).some((s) => { const t = s.trim(); return !t.endsWith('?') && !HEDGE_RE.test(t) && DECIDED_RE.test(t); });
+}
+const HINT_FOR = 2 * 86_400_000; // old chat is left alone
+
 function hydrateMessages(rows) {
   if (!rows.length) return [];
   const ids = rows.map((r) => r.id);
@@ -327,6 +355,9 @@ function hydrateMessages(rows) {
     multi: !!p.multi, closed: !!p.closed, voters: new Set(votes.filter((v) => v.message_id === p.message_id).map((v) => v.user_id)).size,
     options: JSON.parse(p.options).map((text, i) => ({ text, votes: votes.filter((v) => v.message_id === p.message_id && v.option === i).map((v) => ({ id: v.user_id, name: v.name, color: v.color })) })),
   };
+  const decided = new Map(q(`SELECT d.*, u.name FROM decisions d LEFT JOIN users u ON u.id = d.decided_by WHERE d.message_id IN (${ph})`).all(...ids).map((d) => [d.message_id, d]));
+  const skipped = new Set(q(`SELECT message_id FROM decision_skips WHERE message_id IN (${ph})`).all(...ids).map((d) => d.message_id));
+  const decisionOut = (d) => d && { by: d.name || null, at: d.created_at, text: d.text, replaced_by: d.replaced_by };
   // Who replied in each thread (most recent first), for the avatars on the thread link.
   const repliers = new Map();
   for (const x of q(`SELECT m.parent_id, u.id, u.name, u.color, MAX(m.id) AS last FROM messages m JOIN users u ON u.id = m.user_id
@@ -350,6 +381,8 @@ function hydrateMessages(rows) {
       reply_count: rep ? rep.c : 0, last_reply_at: rep ? rep.last : null, reply_users: (repliers.get(r.id) || []).slice(0, 5), reactions,
       attachments: files.filter((f) => f.message_id === r.id).map(fileOut),
       poll: pollOut(polls.get(r.id)) || null,
+      decision: decisionOut(decided.get(r.id)) || null,
+      maybe_decision: !decided.has(r.id) && !skipped.has(r.id) && !r.via_ai && r.created_at > now() - HINT_FOR && soundsDecided(r.body),
     };
   });
 }
@@ -791,10 +824,12 @@ route('DELETE', '/api/messages/:id', ({ params, user }) => {
   const m = getMessage(params.id);
   if (m.user.id !== user.id) fail(403, 'You can only delete your own messages');
   const gone = q('SELECT id, key FROM files WHERE message_id IN (SELECT id FROM messages WHERE id = ? OR parent_id = ?)').all(m.id, m.id);
+  const revived = q('SELECT message_id FROM decisions WHERE replaced_by IN (SELECT id FROM messages WHERE id = ? OR parent_id = ?)').all(m.id, m.id);
   q('DELETE FROM messages WHERE id = ?').run(m.id);
   for (const f of gone) removeFile(f);
   broadcast('message.deleted', { id: m.id, topic_id: m.topic_id, parent_id: m.parent_id });
   if (m.parent_id) broadcast('message.updated', { message: getMessage(m.parent_id) });
+  for (const d of revived) if (q('SELECT 1 FROM messages WHERE id = ?').get(d.message_id)) broadcast('message.updated', { message: getMessage(d.message_id) });
   return { ok: true };
 });
 route('POST', '/api/messages/:id/reactions', ({ req, params, user, body, viaAi }) => {
@@ -1475,6 +1510,53 @@ route('DELETE', '/api/files/:id', ({ params, user }) => {
   return { ok: true };
 });
 
+// The decision log. People mark a message as decided; an AI can read the log but never add to it.
+const onlyPeople = (viaAi) => { if (viaAi) fail(403, 'Only people can change the decision log. Suggest it to them instead.'); };
+route('GET', '/api/decisions', ({ query }) => {
+  const t = resolveTopic(query.get('topic'), { optional: true });
+  const rows = q(`${MSG_SELECT} JOIN decisions d ON d.message_id = m.id ${t ? 'WHERE m.topic_id = ?' : ''} ORDER BY d.created_at DESC, m.id DESC`).all(...(t ? [t.id] : []));
+  // "Yes, do it" means nothing without the thread it was said in.
+  const rootBody = q('SELECT m.body, u.name FROM messages m JOIN users u ON u.id = m.user_id WHERE m.id = ?');
+  return { decisions: hydrateMessages(rows).map((message) => { const r = message.parent_id && rootBody.get(message.parent_id); return { message, thread: r ? { name: r.name, body: r.body.slice(0, 300) } : null }; }) };
+});
+route('PUT', '/api/messages/:id/decision', ({ params, user, body, viaAi }) => {
+  onlyPeople(viaAi);
+  const m = getMessage(params.id);
+  const text = body.text === undefined ? undefined : str(body.text, 300, 'text') || null;
+  const touched = [m.id];
+  let old = null;
+  if (body.replaces != null) {
+    old = q('SELECT * FROM decisions WHERE message_id = ?').get(Number(body.replaces));
+    if (!old) fail(404, 'That older decision is no longer in the log');
+    if (old.message_id === m.id) fail(400, 'A decision can’t replace itself');
+    if (m.decision && m.decision.replaced_by) fail(400, 'This decision has itself been replaced');
+    if (old.replaced_by && old.replaced_by !== m.id) fail(400, 'That decision has already been replaced');
+  }
+  q('INSERT INTO decisions (message_id, decided_by, created_at) VALUES (?, ?, ?) ON CONFLICT(message_id) DO NOTHING').run(m.id, user.id, now());
+  if (text !== undefined) q('UPDATE decisions SET text = ? WHERE message_id = ?').run(text, m.id);
+  if (old) { q('UPDATE decisions SET replaced_by = ? WHERE message_id = ?').run(m.id, old.message_id); touched.push(old.message_id); }
+  if (body.current === true && m.decision && m.decision.replaced_by) q('UPDATE decisions SET replaced_by = NULL WHERE message_id = ?').run(m.id);
+  for (const id of touched) broadcast('message.updated', { message: getMessage(id) });
+  return { message: getMessage(m.id) };
+});
+route('DELETE', '/api/messages/:id/decision', ({ params, viaAi }) => {
+  onlyPeople(viaAi);
+  const m = getMessage(params.id);
+  const revived = q('SELECT message_id FROM decisions WHERE replaced_by = ?').all(m.id);
+  q('DELETE FROM decisions WHERE message_id = ?').run(m.id);
+  q('INSERT INTO decision_skips (message_id) VALUES (?) ON CONFLICT DO NOTHING').run(m.id); // don't offer it again
+  for (const id of [m.id, ...revived.map((d) => d.message_id)]) broadcast('message.updated', { message: getMessage(id) });
+  return { message: getMessage(m.id) };
+});
+route('POST', '/api/messages/:id/decision/skip', ({ params, viaAi }) => {
+  onlyPeople(viaAi);
+  const m = getMessage(params.id);
+  q('INSERT INTO decision_skips (message_id) VALUES (?) ON CONFLICT DO NOTHING').run(m.id);
+  const message = getMessage(m.id);
+  broadcast('message.updated', { message });
+  return { message };
+});
+
 // Search + activity (both heavily used by the MCP server)
 // Words like from:zane in:product has:file narrow a search. Names can be cut short (from:za) or quoted (from:"Jo Ann").
 function searchFilters(raw) {
@@ -1487,6 +1569,7 @@ const HAS = {
   image: "EXISTS (SELECT 1 FROM files fl WHERE fl.message_id = m.id AND fl.mime LIKE 'image/%')",
   link: "(m.body LIKE '%http://%' OR m.body LIKE '%https://%')",
   poll: 'EXISTS (SELECT 1 FROM polls pl WHERE pl.message_id = m.id)',
+  decision: 'EXISTS (SELECT 1 FROM decisions dn WHERE dn.message_id = m.id)',
 };
 route('GET', '/api/search', ({ query }) => {
   const { term, f } = searchFilters(str(query.get('q'), 200, 'q', { required: true }));
@@ -1500,9 +1583,9 @@ route('GET', '/api/search', ({ query }) => {
   if (f.in && !(t = byName('topics', f.in))) return none;
   const who = f.from ? byName('users', f.from) : null;
   if (f.from && !who) return none;
-  const has = f.has ? HAS[{ files: 'file', images: 'image', picture: 'image', pictures: 'image', links: 'link', polls: 'poll' }[f.has.toLowerCase()] || f.has.toLowerCase()] : null;
+  const has = f.has ? HAS[{ files: 'file', images: 'image', picture: 'image', pictures: 'image', links: 'link', polls: 'poll', decisions: 'decision', decided: 'decision' }[f.has.toLowerCase()] || f.has.toLowerCase()] : null;
   if ((f.has && !has) || (!term && !f.in && !who && !has)) return none;
-  const where = ["m.body LIKE ? ESCAPE '\\'"], args = [like];
+  const where = ["(m.body LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM decisions dt WHERE dt.message_id = m.id AND dt.text LIKE ? ESCAPE '\\'))"], args = [like, like];
   if (t) { where.push('m.topic_id = ?'); args.push(t.id); }
   if (who) { where.push('m.user_id = ?'); args.push(who.id); }
   if (has) where.push(has);
