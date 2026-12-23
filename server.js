@@ -529,6 +529,30 @@ route('DELETE', '/api/me/photo', ({ user, viaAi }) => {
 });
 // A new sign-in key: the old one stops working everywhere (other devices, iPhones, connected AIs).
 // The app makes the key and saves it before asking, so a lost reply can never lock someone out.
+// ---- "Catch me up" (the summary itself is written by the person's own AI, in the desktop app) ----
+// Remembers when each person was last around, so a catch-up knows where to start. Never shown to anyone else.
+db.exec(`CREATE TABLE IF NOT EXISTS visits (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  last_at INTEGER NOT NULL,
+  away_from INTEGER
+);`);
+const AWAY_MS = 2 * 3600_000; // a shorter gap is a coffee break, not time away
+function wasHere(user) {
+  const t = now(), v = q('SELECT last_at, away_from FROM visits WHERE user_id = ?').get(user.id);
+  const from = !v ? null : t - v.last_at >= AWAY_MS ? v.last_at : v.away_from;
+  q('INSERT INTO visits (user_id, last_at, away_from) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET last_at = excluded.last_at, away_from = excluded.away_from').run(user.id, t, from);
+  return from;
+}
+route('POST', '/api/me/here', ({ user, viaAi }) => { if (!viaAi) wasHere(user); return { ok: true }; });
+// The AI reads everyone's messages, so for this it gets a key that can only read, and only for ten minutes.
+const readKeys = new Map(); // key -> { token, until }
+route('POST', '/api/catchup', ({ user, viaAi }) => {
+  if (viaAi) fail(403, 'Only you can start a catch-up, not an AI');
+  for (const [k, r] of readKeys) if (r.until < now()) readKeys.delete(k);
+  const key = `read_${crypto.randomBytes(24).toString('base64url')}`;
+  readKeys.set(key, { token: user.token, until: now() + 10 * 60_000 }); // tied to the sign-in key, so replacing that ends this too
+  return { away_from: wasHere(user), key };
+});
 route('POST', '/api/me/key', ({ user, body, viaAi }) => {
   onlyYou(viaAi, 'sign-in key');
   const key = String(body.key || '');
@@ -1690,7 +1714,8 @@ async function handleMcp(req, res, url) {
   if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST', 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Use POST (MCP streamable HTTP, JSON responses)' })); }
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : url.pathname.slice(5) || null;
-  const user = userByToken(token);
+  const pass = readKeys.get(token), readOnly = !!pass && pass.until > now();
+  const user = userByToken(readOnly ? pass.token : token);
   if (!user) return send(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Not signed in: use your Loft sign-in key (Loft → Connect AI)' } });
   const body = await readBody(req, 40_000_000); // tool calls may carry a base64 PDF
   const sessionId = noteAiClient(user, body, req);
@@ -1700,6 +1725,7 @@ async function handleMcp(req, res, url) {
     base: `${proto}://${req.headers.host}`,
     tz: String(req.headers['x-loft-tz'] || url.searchParams.get('tz') || ''),
     api: async (method, p, payload) => {
+      if (readOnly && method !== 'GET') throw new Error('This key can only read Loft, not change it');
       const r = await fetch(`http://127.0.0.1:${server.address().port}${p}`, {
         method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}`, 'X-Loft-Client': 'mcp', 'X-Loft-Base': `${proto}://${req.headers.host}`, ...(req.headers['x-loft-agent'] ? { 'X-Loft-Agent': String(req.headers['x-loft-agent']) } : {}) },
         body: payload ? JSON.stringify(payload) : undefined,

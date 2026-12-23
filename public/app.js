@@ -294,7 +294,7 @@ function handleEvent(ev) {
     case 'typing': if (ev.user_id !== S.me.id) showTyping(ev); break;
     case 'ai.connected': if (ev.user_id === S.me.id) { refreshAiStatus(); toast(`✦ ${ev.client.label} is connected to Loft`); } break;
     case 'user.joined': if (!S.users.some((u) => u.id === ev.user.id)) S.users.push(ev.user); renderTeam(); break;
-    case 'messages.cleared': S.messages = []; closeThread(); refreshTopics(); refreshNewCount(); refreshLater(); reloadView(); toast('The workspace content was wiped'); break;
+    case 'messages.cleared': S.messages = []; S.catch = null; closeThread(); refreshTopics(); refreshNewCount(); refreshLater(); reloadView(); toast('The workspace content was wiped'); break;
     case 'signed.out': checkKey(); break;
     case 'user.updated': {
       const i = S.users.findIndex((u) => u.id === ev.user.id); if (i >= 0) S.users[i] = ev.user; else S.users.push(ev.user);
@@ -963,9 +963,9 @@ async function loadNew(silent = false) {
   setNewBadge(r.count, r.mentions);
   const box = $('#new-view'); if (!box || S.route.tab !== 'new') return;
   S.newItems = r.items;
-  box.innerHTML = r.items.length
-    ? `<div class="new-bar"><span>${r.count} to catch up on${r.mentions ? ` · <b>${r.mentions}</b> ${r.mentions === 1 ? 'mention' : 'mentions'}` : ''}</span><button class="btn sm" data-action="new-read-all">Mark all as read</button></div>${r.items.map(newItemHtml).join('')}`
-    : `<div class="empty"><h3>You’re all caught up</h3>Threads you’re in and anything that mentions you will show up here when you’ve missed it.</div>`;
+  box.innerHTML = catchHtml() + (r.items.length
+    ? `<div class="new-bar"><span>${r.count} to catch up on${r.mentions ? ` · <b>${r.mentions}</b> ${r.mentions === 1 ? 'mention' : 'mentions'}` : ''}</span><span class="row">${catchButton()}<button class="btn sm" data-action="new-read-all">Mark all as read</button></span></div>${r.items.map(newItemHtml).join('')}`
+    : `<div class="empty"><h3>You’re all caught up</h3>Threads you’re in and anything that mentions you will show up here when you’ve missed it.${catchButton('<p>', '</p>')}</div>`);
 }
 // The thread panel can be dragged to any width, or opened in its own window.
 const threadWidth = () => Math.min(Math.max(Number(localStorage.getItem('loft_thread_w')) || 400, 300), Math.round(window.innerWidth * 0.7));
