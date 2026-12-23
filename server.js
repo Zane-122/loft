@@ -165,6 +165,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS ai_clients (
   last_seen INTEGER NOT NULL,
   UNIQUE (user_id, name, via_bridge)
 );`);
+for (const [col, type] of [['status_emoji', "TEXT NOT NULL DEFAULT ''"], ['status_text', "TEXT NOT NULL DEFAULT ''"], ['status_until', 'INTEGER'], ['status_quiet', 'INTEGER NOT NULL DEFAULT 0']]) if (!hasColumn('users', col)) db.exec(`ALTER TABLE users ADD COLUMN ${col} ${type}`);
+for (const col of ['w', 'h']) if (!hasColumn('files', col)) db.exec(`ALTER TABLE files ADD COLUMN ${col} INTEGER`); // picture size, so the chat can leave room for it
 if (!hasColumn('files', 'mime')) db.exec('ALTER TABLE files ADD COLUMN mime TEXT'); // null = an old PDF upload
 if (!hasColumn('files', 'text')) db.exec('ALTER TABLE files ADD COLUMN text TEXT'); // cached page texts (JSON array)
 
@@ -291,7 +293,9 @@ function parseSince(v) {
   const t = Date.parse(v); if (Number.isNaN(t)) fail(400, 'Invalid since timestamp'); return t;
 }
 
-const publicUser = (u) => u && { id: u.id, name: u.name, color: u.color };
+// "Focusing until 3:00". It ends by itself: once the time has passed it is simply no longer there.
+const statusOf = (u) => ((u.status_text || u.status_emoji) && (!u.status_until || u.status_until > now()) ? { emoji: u.status_emoji, text: u.status_text, until: u.status_until, quiet: !!u.status_quiet } : null);
+const publicUser = (u) => u && { id: u.id, name: u.name, color: u.color, status: statusOf(u) };
 
 // ---------------------------------------------------------------- serializers
 const MSG_SELECT = `SELECT m.*, u.name AS user_name, u.color AS user_color, t.name AS topic_name
@@ -481,7 +485,16 @@ route('PATCH', '/api/me', ({ user, body, viaAi }) => {
   broadcast('user.updated', { user: me });
   return { user: me };
 });
-route('GET', '/api/users', () => ({ users: q('SELECT id, name, color FROM users ORDER BY name').all(), online: onlineIds() }));
+route('PUT', '/api/me/status', ({ user, body, viaAi }) => {
+  if (viaAi) fail(403, 'Only you can change your status');
+  const emoji = str(body.emoji, 16, 'emoji') || '', text = str(body.text, 60, 'text') || '';
+  const until = (text || emoji) && body.until != null ? futureTime(body.until, 'until') : null;
+  q('UPDATE users SET status_emoji = ?, status_text = ?, status_until = ?, status_quiet = ? WHERE id = ?').run(emoji, text, until, (text || emoji) && body.quiet === true ? 1 : 0, user.id);
+  const me = publicUser(q('SELECT * FROM users WHERE id = ?').get(user.id));
+  broadcast('user.updated', { user: me });
+  return { user: me };
+});
+route('GET', '/api/users', () => ({ users: q('SELECT * FROM users ORDER BY name').all().map(publicUser), online: onlineIds() }));
 
 // Topics
 route('GET', '/api/topics', ({ user }) => ({ topics: topicRows(user.id) }));
@@ -771,6 +784,7 @@ async function pushForMessage(m) {
   for (const u of q('SELECT * FROM users WHERE id != ? AND id IN (SELECT user_id FROM push_tokens)').all(m.user.id)) {
     const mentioned = mentionRe(u).test(m.body || '');
     if (!mentioned && !inThread.has(u.id)) continue;
+    if (statusOf(u)?.quiet && !m.urgent) continue; // they paused notifications; only urgent messages get through
     await pushTo(u.id, {
       aps: { alert: { title: `${who} in #${m.topic_name}${m.parent_id ? ' · thread' : ''}`, subtitle: mentioned ? 'Mentioned you' : undefined, body: body.slice(0, 160) || 'New message' },
         sound: 'default', badge: computeNew(u).length, 'thread-id': `topic-${m.topic_id}` },
@@ -1278,7 +1292,7 @@ const isPdf = (f) => !f.mime || f.mime === 'application/pdf';
 const filePath = (f) => path.join(FILES_DIR, `${f.key}.${isPdf(f) ? 'pdf' : 'bin'}`);
 // Types a browser may show inline. Everything else is always a download, so an uploaded .html or .svg can never run on our origin.
 const INLINE = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', ogg: 'audio/ogg', txt: 'text/plain; charset=utf-8' };
-const fileOut = (f) => ({ id: f.id, filename: f.filename, size: f.size, mime: f.mime || 'application/pdf', pages: f.pages, url: `/files/${f.key}/${encodeURIComponent(f.filename)}`, via_ai: !!f.via_ai, message_id: f.message_id });
+const fileOut = (f) => ({ id: f.id, filename: f.filename, size: f.size, mime: f.mime || 'application/pdf', pages: f.pages, w: f.w || null, h: f.h || null, url: `/files/${f.key}/${encodeURIComponent(f.filename)}`, via_ai: !!f.via_ai, message_id: f.message_id });
 const pdfName = (n) => {
   const base = String(n || 'document').replace(/:/g, ' -').replace(/[\\/\0-\x1f"<>|*?]/g, '_').replace(/\.pdf$/i, '').trim().slice(0, 100) || 'document';
   return `${base}.pdf`;
@@ -1288,7 +1302,7 @@ function removeFile(f) {
   fs.rm(filePath(f), { force: true }, () => {});
 }
 // Any file a person attaches. PDFs keep their page count and AI reading; everything else is stored as is.
-function storeAnyFile(buf, filename, user, viaAi) {
+function storeAnyFile(buf, filename, user, viaAi, size = []) {
   if (!buf || !buf.length) fail(400, 'The file is empty');
   if (buf.length > FILE_MAX) fail(413, 'That file is too large (max 25 MB)');
   const name = String(filename || 'file').replace(/:/g, ' -').replace(/[\\/\0-\x1f"<>|*?]/g, '_').trim().slice(0, 140) || 'file';
@@ -1297,8 +1311,8 @@ function storeAnyFile(buf, filename, user, viaAi) {
   const mime = ext !== 'pdf' && INLINE[ext] ? INLINE[ext] : 'application/octet-stream';
   const key = crypto.randomBytes(18).toString('base64url');
   fs.writeFileSync(path.join(FILES_DIR, `${key}.bin`), buf);
-  const id = q('INSERT INTO files (key, filename, size, mime, created_by, via_ai, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(key, name, buf.length, mime, user.id, viaAi ? 1 : 0, now()).lastInsertRowid;
+  const id = q('INSERT INTO files (key, filename, size, mime, w, h, created_by, via_ai, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(key, name, buf.length, mime, ...(size.length === 2 && size.every((n) => Number.isInteger(n) && n > 0 && n <= 50_000) ? size : [null, null]), user.id, viaAi ? 1 : 0, now()).lastInsertRowid;
   return fileOut(q('SELECT * FROM files WHERE id = ?').get(id));
 }
 function storePdf(buf, filename, user, viaAi, pages = null) {
@@ -1320,7 +1334,7 @@ setInterval(() => {
     AND id NOT IN (SELECT j.value FROM scheduled s, json_each(s.attachment_ids) j)`).all(t - 86_400_000)) removeFile(f);
 }, 3_600_000).unref();
 
-route('POST', '/api/files', async ({ req, query, user, viaAi }) => { const buf = await readRaw(req, FILE_MAX); return { file: viaAi ? storePdf(buf, query.get('name'), user, viaAi) : storeAnyFile(buf, query.get('name'), user, viaAi) }; }, { raw: true });
+route('POST', '/api/files', async ({ req, query, user, viaAi }) => { const buf = await readRaw(req, FILE_MAX); return { file: viaAi ? storePdf(buf, query.get('name'), user, viaAi) : storeAnyFile(buf, query.get('name'), user, viaAi, [Number(query.get('w')), Number(query.get('h'))]) }; }, { raw: true });
 route('POST', '/api/files/base64', ({ body, user, viaAi }) => {
   const data = String(body.data || '').replace(/^data:[^,]*,/, '').replace(/\s+/g, '');
   if (!data) fail(400, 'data (base64) is required');
@@ -1405,18 +1419,43 @@ route('DELETE', '/api/files/:id', ({ params, user }) => {
 });
 
 // Search + activity (both heavily used by the MCP server)
+// Words like from:zane in:product has:file narrow a search. Names can be cut short (from:za) or quoted (from:"Jo Ann").
+function searchFilters(raw) {
+  const f = {};
+  const term = raw.replace(/(^|\s)(from|in|has):(?:"([^"]*)"|(\S*))/gi, (_, pre, key, quoted, word) => { const v = (quoted ?? word).replace(/^[@#]/, '').trim(); if (v) f[key.toLowerCase()] = v; return pre; }).replace(/\s+/g, ' ').trim();
+  return { term, f };
+}
+const HAS = {
+  file: 'EXISTS (SELECT 1 FROM files fl WHERE fl.message_id = m.id)',
+  image: "EXISTS (SELECT 1 FROM files fl WHERE fl.message_id = m.id AND fl.mime LIKE 'image/%')",
+  link: "(m.body LIKE '%http://%' OR m.body LIKE '%https://%')",
+  poll: 'EXISTS (SELECT 1 FROM polls pl WHERE pl.message_id = m.id)',
+};
 route('GET', '/api/search', ({ query }) => {
-  const term = str(query.get('q'), 200, 'q', { required: true });
-  const like = `%${term.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
+  const { term, f } = searchFilters(str(query.get('q'), 200, 'q', { required: true }));
+  const esc = (v) => v.replace(/[\\%_]/g, (c) => '\\' + c);
+  const like = `%${esc(term)}%`;
   const limit = Math.min(Number(query.get('limit')) || 30, 100);
-  const t = resolveTopic(query.get('topic'), { optional: true });
-  const tf = t ? ' AND m.topic_id = ' + t.id : '';
-  const messages = hydrateMessages(q(`${MSG_SELECT} WHERE m.body LIKE ? ESCAPE '\\'${tf} ORDER BY m.id DESC LIMIT ?`).all(like, limit));
+  const none = { messages: [], notes: [], ideas: [], term };
+  // An exact name wins; otherwise the first one that starts like that.
+  const byName = (table, v) => q(`SELECT * FROM ${table} WHERE name LIKE ? ESCAPE '\\' ORDER BY (name = ? COLLATE NOCASE) DESC, name LIMIT 1`).get(`${esc(v)}%`, v);
+  let t = resolveTopic(query.get('topic'), { optional: true });
+  if (f.in && !(t = byName('topics', f.in))) return none;
+  const who = f.from ? byName('users', f.from) : null;
+  if (f.from && !who) return none;
+  const has = f.has ? HAS[{ files: 'file', images: 'image', picture: 'image', pictures: 'image', links: 'link', polls: 'poll' }[f.has.toLowerCase()] || f.has.toLowerCase()] : null;
+  if ((f.has && !has) || (!term && !f.in && !who && !has)) return none;
+  const where = ["m.body LIKE ? ESCAPE '\\'"], args = [like];
+  if (t) { where.push('m.topic_id = ?'); args.push(t.id); }
+  if (who) { where.push('m.user_id = ?'); args.push(who.id); }
+  if (has) where.push(has);
+  const messages = hydrateMessages(q(`${MSG_SELECT} WHERE ${where.join(' AND ')} ORDER BY m.id DESC LIMIT ?`).all(...args, limit));
+  if (who || has) return { ...none, messages }; // those only make sense for messages
   const ntf = t ? ' AND n.topic_id = ' + t.id : '';
   const notes = q(`${NOTE_SELECT} WHERE (n.title LIKE ? ESCAPE '\\' OR n.body LIKE ? ESCAPE '\\')${ntf} ORDER BY n.updated_at DESC LIMIT ?`).all(like, like, limit).map((n) => noteOut(n, false));
   const itf = t ? ' AND i.topic_id = ' + t.id : '';
   const ideas = q(`${IDEA_SELECT} WHERE (i.title LIKE ? ESCAPE '\\' OR i.body LIKE ? ESCAPE '\\')${itf} ORDER BY i.updated_at DESC LIMIT ?`).all(like, like, limit).map(ideaOut);
-  return { messages, notes, ideas };
+  return { messages, notes, ideas, term };
 });
 
 route('GET', '/api/activity', ({ query }) => {

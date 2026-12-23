@@ -108,7 +108,7 @@ export function createMcp({ api, tz, base }) {
         const [{ topics }, { users, online }, { user }] = await Promise.all([api('GET', '/api/topics'), api('GET', '/api/users'), api('GET', '/api/me')]);
         const rows = topics.filter((t) => include_archived || !t.archived).map((t) =>
           `- #${t.name} (id ${t.id})${t.archived ? ' [archived]' : ''}: ${t.description || 'no description'} · ${t.message_count} messages · ${t.note_count} notes · ${t.open_ideas} open ideas · last activity ${t.last_activity ? fmtTime(t.last_activity) : 'never'}`);
-        return `You are acting as ${user.name} in this Loft workspace (${BASE}).\n\nTopics:\n${rows.join('\n') || '(none)'}\n\nTeam: ${users.map((u) => u.name + (online.includes(u.id) ? ' (online)' : '')).join(', ')}`;
+        return `You are acting as ${user.name} in this Loft workspace (${BASE}).\n\nTopics:\n${rows.join('\n') || '(none)'}\n\nTeam: ${users.map((u) => u.name + (online.includes(u.id) ? ' (online)' : '') + (u.status ? ` [status: ${`${u.status.emoji} ${u.status.text}`.trim()}${u.status.until ? ` until ${fmtTime(u.status.until)}` : ''}${u.status.quiet ? ', notifications paused' : ''}]` : '')).join(', ')}`;
       },
     },
     {
@@ -165,7 +165,7 @@ export function createMcp({ api, tz, base }) {
     },
     {
       name: 'search',
-      description: 'Full-text search across messages, notes and ideas.',
+      description: 'Full-text search across messages, notes and ideas. The query can include filters: from:name, in:topic, has:file, has:image, has:link, has:poll (with or without other words).',
       inputSchema: { type: 'object', required: ['query'], properties: { query: { type: 'string' }, topic: { ...topicArg, description: 'Limit to one topic (optional)' }, limit: { type: 'number', description: 'Max results per kind (default 30)' } } },
       annotations: RO,
       async run({ query, topic, limit }) {

@@ -98,7 +98,9 @@ Send the invite link. Teammates either open it in a browser, or install the desk
 | **On your phone** | The web app has a phone layout (slide-out menu, bottom sheets, touch actions, pinch-zoom on the idea map) and installs from Safari with **Share → Add to Home Screen**. A native iOS app is in `ios/` (see `ios/README.md`). |
 | **Calendar** | A team calendar (📅 in the sidebar) plus a Calendar tab in each topic. Month and week views. Drag across days (or hours in week view) to create an event, drag an event to move it, drag its edge to make it longer; every change can be undone. Multi-day events show as one bar. Click an event for a quick card (edit, duplicate, delete). Keys: T today, ←/→, M/W, N new. Events added or changed by AI are marked ✦. |
 | **Ideas board** | New → Exploring → Doing → Done / Parked. Drag cards between columns and upvote them. |
-| **Search** | ⌘K / Ctrl+K across messages, notes and ideas. |
+| **Search & jump** | ⌘K / Ctrl+K jumps to any topic, page or person, and searches messages, notes and ideas. Narrow it with `from:zane`, `in:product`, `has:image`, `has:file`, `has:link` or `has:poll`. |
+| **Pictures** | Images show right in the chat. Click for a full-screen viewer: arrow keys or swipe for the next one, click to zoom. |
+| **Status** | Set "🎧 Focusing" for an hour (under your name) and optionally pause your notifications. It ends by itself, and urgent messages still get through. |
 | **Urgent** | Tap 🚨 in the message box to mark a message urgent. It gets a red marker and badge. |
 | **Desktop** | Native notifications for @mentions and thread replies, an unread count on the dock/taskbar icon, and remembered window size. |
 

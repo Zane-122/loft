@@ -101,7 +101,7 @@ function showJoin() {
 }
 
 function renderMe() {
-  $('#me').innerHTML = `${avatar(S.me, 'sm')}<span style="flex:1;cursor:pointer" title="Change your name" data-action="rename-me">${esc(S.me.name)}</span><button class="icon-btn" title="Theme" data-action="theme-open">🎨</button><button class="icon-btn" title="Notifications" data-action="notify-open">🔔</button><button class="icon-btn" title="Sign out" data-action="logout">⎋</button>`;
+  $('#me').innerHTML = `${avatar(S.me, 'sm')}<span class="me-text"><span title="Change your name" data-action="rename-me">${esc(S.me.name)}</span><button type="button" class="me-status" data-action="status-open">${statusFor(S.me.id) ? esc(statusLine(statusFor(S.me.id))) : 'Set a status'}</button></span><button class="icon-btn" title="Theme" data-action="theme-open">🎨</button><button class="icon-btn" title="Notifications" data-action="notify-open">🔔</button><button class="icon-btn" title="Sign out" data-action="logout">⎋</button>`;
 }
 
 async function startApp() {
@@ -405,6 +405,7 @@ function maybeNotify(m) {
   const own = m.user.id === S.me.id;
   if (own && !(m.via_ai && m.agent)) return; // your own typing never notifies, but your agent's replies do
   if (!notifyReady()) return;
+  if (isQuiet() && !m.urgent) return; // you paused them; only urgent messages get through
   const focused = document.visibilityState === 'visible' && document.hasFocus();
   const viewing = (S.route.tab === 'chat' && S.route.topicId === m.topic_id && !m.parent_id) || (S.thread && S.thread.root.id === m.parent_id);
   if (focused && viewing) return;
@@ -460,7 +461,7 @@ function renderSidebar() {
 }
 function renderTeam() {
   const users = [...S.users].sort((a, b) => (S.online.has(b.id) - S.online.has(a.id)) || a.name.localeCompare(b.name));
-  $('#team-list').innerHTML = users.map((u) => `<div class="team-member"><span class="dot ${S.online.has(u.id) ? 'on' : ''}"></span>${esc(u.name)}${u.id === S.me.id ? ' <span style="color:var(--side-muted)">(you)</span>' : ''}</div>`).join('');
+  $('#team-list').innerHTML = users.map((u) => `<div class="team-member"><span class="dot ${S.online.has(u.id) ? 'on' : ''}"></span>${esc(u.name)}${u.id === S.me.id ? ' <span style="color:var(--side-muted)">(you)</span>' : ''}${activeStatus(u) ? `<span class="team-status" title="${esc(statusTitle(u.status))}">${esc(statusLine(u.status))}</span>` : ''}</div>`).join('');
 }
 // Phone bottom bar: Chat · Notes · Ideas · Map · Calendar. Inside a topic it stays in that topic.
 const TAB_ICONS = {
@@ -507,9 +508,13 @@ function renderHeader() {
 const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 const attExt = (f) => ((f.filename || '').match(/\.([A-Za-z0-9]{1,5})$/) || [, 'FILE'])[1].toUpperCase();
 const isImage = (f) => /^image\/(png|jpeg|gif|webp)$/.test(f.mime || '');
-const attIcon = (f) => isImage(f) ? `<img class="att-thumb" src="${esc(f.url)}" alt="" loading="lazy">` : `<span class="att-icon ${f.mime && f.mime !== 'application/pdf' ? 'other' : ''}">${esc(attExt(f))}</span>`;
-const attachmentsHtml = (list) => list && list.length ? `<div class="atts">${list.map((f) => `
-  <div class="att"><a class="att-main" href="${esc(f.url)}" target="_blank" rel="noopener" title="Open ${esc(f.filename)}">${attIcon(f)}<span class="att-text"><b>${esc(f.filename)}</b><small>${f.pages ? `${f.pages} page${f.pages === 1 ? '' : 's'} · ` : ''}${fmtSize(f.size)}${f.via_ai ? ' · ✦ made by AI' : ''}</small></span></a><a class="att-dl" href="${esc(f.url)}?download=1" title="Download">⬇</a></div>`).join('')}</div>` : '';
+const attIcon = (f) => `<span class="att-icon ${f.mime && f.mime !== 'application/pdf' ? 'other' : ''}">${esc(attExt(f))}</span>`;
+const attachmentsHtml = (list) => {
+  if (!list || !list.length) return '';
+  const pics = list.filter(isImage), rest = list.filter((f) => !isImage(f));
+  return (pics.length ? `<div class="pics">${pics.map((f) => pictureHtml(f, pics.length > 1)).join('')}</div>` : '') + (rest.length ? `<div class="atts">${rest.map((f) => `
+  <div class="att"><a class="att-main" href="${esc(f.url)}" target="_blank" rel="noopener" title="Open ${esc(f.filename)}">${attIcon(f)}<span class="att-text"><b>${esc(f.filename)}</b><small>${f.pages ? `${f.pages} page${f.pages === 1 ? '' : 's'} · ` : ''}${fmtSize(f.size)}${f.via_ai ? ' · ✦ made by AI' : ''}</small></span></a><a class="att-dl" href="${esc(f.url)}?download=1" title="Download">⬇</a></div>`).join('')}</div>` : '');
+};
 const QUICK = ['👍', '✅', '😂'];
 function messageHtml(m, { compact = false, ctx = 'main', showTopic = false, unreadMark = false } = {}) {
   const mine = m.user.id === S.me.id;
@@ -536,7 +541,7 @@ function messageHtml(m, { compact = false, ctx = 'main', showTopic = false, unre
   return `${unreadMark ? '<div class="new-divider" id="new-divider"><span>New</span></div>' : ''}<div class="msg ${compact ? 'compact' : ''} ${m.pinned ? 'pinned' : ''} ${m.urgent ? 'urgent' : ''} ${m.pending ? 'pending' : ''} ${m.failed ? 'failed' : ''} ${mine ? 'mine' : ''}" id="${ctx}-msg-${m.id}" data-id="${m.id}">
     ${left}
     <div class="msg-main">
-      ${compact ? '' : `<div class="msg-head"><span class="name">${esc(authorName(m))}</span>${m.agent ? '<span class="ai-badge" title="An AI assistant, not ' + esc(m.user.name) + '">✦ AI</span>' : m.via_ai ? '<span class="ai-badge" title="Posted by an AI assistant on this person\'s behalf">✦ via AI</span>' : ''}<span class="time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at)}</span>${m.edited_at ? '<span class="edited" title="Edited ' + fullTime(m.edited_at) + '">(edited)</span>' : ''}${m.pinned ? '<span class="pin-badge" title="Pinned">📌 Pinned</span>' : ''}${tchip}</div>`}
+      ${compact ? '' : `<div class="msg-head"><span class="name">${esc(authorName(m))}</span>${m.agent ? '' : statusMark(m.user.id)}${m.agent ? '<span class="ai-badge" title="An AI assistant, not ' + esc(m.user.name) + '">✦ AI</span>' : m.via_ai ? '<span class="ai-badge" title="Posted by an AI assistant on this person\'s behalf">✦ via AI</span>' : ''}<span class="time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at)}</span>${m.edited_at ? '<span class="edited" title="Edited ' + fullTime(m.edited_at) + '">(edited)</span>' : ''}${m.pinned ? '<span class="pin-badge" title="Pinned">📌 Pinned</span>' : ''}${tchip}</div>`}
       ${m.urgent ? '<div class="urgent-line"><span class="urgent-badge" title="Marked urgent by the sender">🚨 URGENT</span></div>' : ''}${body}${status}${reactions}${thread}
     </div>${actions}</div>`;
 }
@@ -559,7 +564,7 @@ const composerHtml = (kind, placeholder) => `
         <button class="cbtn" type="button" data-action="fmt" data-f="bold" title="Bold (⌘B)"><b>B</b></button>
         <button class="cbtn" type="button" data-action="fmt" data-f="italic" title="Italic (⌘I)"><i>I</i></button>
         <button class="cbtn" type="button" data-action="fmt" data-f="code" title="Code (⌘E)"><code>&lt;/&gt;</code></button>
-        <button class="cbtn" type="button" data-action="fmt" data-f="link" title="Link (⌘K in the box)">🔗</button>
+        <button class="cbtn" type="button" data-action="fmt" data-f="link" title="Link (⌘K with text selected)">🔗</button>
         <button class="cbtn" type="button" data-action="fmt" data-f="list" title="Bulleted list">•≡</button>
         <span class="csep"></span>
         <button class="cbtn" type="button" data-action="fmt" data-f="mention" title="Mention someone">@</button>
@@ -693,7 +698,7 @@ async function uploadFiles(form, files) {
     if (file.size > 25 * 1048576) { toast(`${file.name} is over 25 MB`); continue; }
     const entry = { name: file.name, id: null }; list.push(entry); renderPending(form);
     try {
-      const res = await fetch(`/api/files?name=${encodeURIComponent(file.name)}`, { method: 'POST', headers: { Authorization: `Bearer ${S.token}`, 'Content-Type': file.type || 'application/octet-stream' }, body: file });
+      const res = await fetch(`/api/files?name=${encodeURIComponent(file.name)}${await pictureSize(file)}`, { method: 'POST', headers: { Authorization: `Bearer ${S.token}`, 'Content-Type': file.type || 'application/octet-stream' }, body: file });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `Upload failed (${res.status})`);
       entry.id = data.file.id;
@@ -1228,31 +1233,64 @@ async function toNoteModal(msg) {
   };
 }
 
+// ⌘K: jump to a topic, page or person, or search everything. from: in: has: narrow it down.
 function searchModal() {
-  const m = openModal(`<input placeholder="Search messages, notes and ideas…" data-q autocomplete="off"><div class="search-results" id="sr"><p class="muted small" style="padding:10px 12px">Type to search everything in ${esc(S.config.workspace)}.</p></div>`, { cls: 'search-modal' });
-  const input = $('[data-q]', m); input.focus();
-  let items = [], sel = 0;
-  const hl = (text, q) => { const s = esc(text); const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'ig'); return s.replace(re, (x) => `<mark>${x}</mark>`); };
-  const snip = (text, q) => { const i = text.toLowerCase().indexOf(q.toLowerCase()); return text.slice(Math.max(0, i - 40), i + 120).replace(/\s+/g, ' '); };
-  const paint = () => $$('.sr-item', m).forEach((el, i) => el.classList.toggle('sel', i === sel));
-  const run = debounce(async () => {
-    const qv = input.value.trim(); const box = $('#sr');
-    if (!qv) { box.innerHTML = ''; items = []; return; }
-    const r = await api('GET', `/api/search?q=${encodeURIComponent(qv)}`);
-    items = []; let html = '';
-    if (r.messages.length) { html += `<div class="sr-group">Messages</div>`; for (const x of r.messages) { items.push(() => goMessage(x)); html += `<button class="sr-item" data-i="${items.length - 1}"><span class="snip">${hl(snip(x.body, qv), qv)}</span><span class="meta">${esc(x.user.name)} in #${esc(x.topic_name)} · ${ago(x.created_at)}${x.parent_id ? ' · in a thread' : ''}</span></button>`; } }
-    if (r.notes.length) { html += `<div class="sr-group">Notes</div>`; for (const x of r.notes) { items.push(() => { location.hash = x.topic_name ? `#/t/${x.topic_name}/notes/${x.id}` : `#/notes/${x.id}`; }); html += `<button class="sr-item" data-i="${items.length - 1}"><span class="snip">📝 ${hl(x.title, qv)}</span><span class="meta">${x.topic_name ? '#' + esc(x.topic_name) + ' · ' : ''}${hl(snip(x.excerpt, qv), qv)}</span></button>`; } }
-    if (r.ideas.length) { html += `<div class="sr-group">Ideas</div>`; for (const x of r.ideas) { items.push(() => { location.hash = x.topic_name ? `#/t/${x.topic_name}/ideas` : '#/ideas'; setTimeout(() => ideaModal(x), 150); }); html += `<button class="sr-item" data-i="${items.length - 1}"><span class="snip">💡 ${hl(x.title, qv)}</span><span class="meta">${STATUS[x.status]}${x.topic_name ? ' · #' + esc(x.topic_name) : ''}</span></button>`; } }
-    box.innerHTML = html || `<p class="muted small" style="padding:10px 12px">No results for “${esc(qv)}”.</p>`;
-    sel = 0; paint();
-    for (const b of $$('.sr-item', box)) b.onclick = () => { closeModal(); items[Number(b.dataset.i)](); };
+  const m = openModal(`<input placeholder="Search or jump to…" data-q autocomplete="off" autocapitalize="off" spellcheck="false"><div class="search-chips">${['from:', 'in:', 'has:image', 'has:file', 'has:link'].map((c) => `<button type="button" data-chip="${c}">${c}</button>`).join('')}</div><div class="search-results" id="sr"></div>`, { cls: 'search-modal' });
+  const input = $('[data-q]', m), box = $('#sr', m); input.focus();
+  let items = [], sel = 0, turn = 0;
+  const quote = (n) => (/\s/.test(n) ? `"${n}"` : n);
+  const hl = (text, t) => { const s = esc(text); if (!t) return s; return s.replace(new RegExp(esc(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'ig'), (x) => `<mark>${x}</mark>`); };
+  const snip = (text, t) => { const i = Math.max(0, text.toLowerCase().indexOf(t.toLowerCase())); return text.slice(Math.max(0, i - 40), i + 120).replace(/\s+/g, ' '); };
+  const paint = () => $$('.sr-item', m).forEach((el, i) => { el.classList.toggle('sel', i === sel); if (i === sel) el.scrollIntoView({ block: 'nearest' }); });
+  const setText = (v) => { input.value = v; input.focus(); input.setSelectionRange(v.length, v.length); run(); };
+  const PAGES = [['⚡', 'New', '#/new'], ['⏰', 'Later', '#/later'], ['📝', 'All notes', '#/notes'], ['💡', 'Ideas board', '#/ideas'], ['✦', 'Idea map', '#/map'], ['📅', 'Calendar', '#/calendar'], ['📌', 'Pinned', '#/pins']];
+  const go = (href) => () => { location.hash = href; };
+  const fill = (key, name) => Object.assign(() => setText(`${input.value.replace(/\S*$/, '')}${key}:${quote(name)} `), { stay: true });
+  const group = (title, rows) => { if (!rows.length) return ''; return `<div class="sr-group">${title}</div>${rows.map(([act, html, meta = '']) => { items.push(act); return `<button type="button" class="sr-item" data-i="${items.length - 1}"><span class="snip">${html}</span>${meta ? `<span class="meta">${meta}</span>` : ''}</button>`; }).join('')}`; };
+  const starts = (name, w) => name.toLowerCase().split(/[\s_-]+/).some((p) => p.startsWith(w)) || name.toLowerCase().startsWith(w);
+  const topicRow = (t, act) => [act || go(topicHref(t)), `<span class="hash">#</span> ${esc(t.name)}`, t.unread ? `${t.unread} unread` : ''];
+  function jumps(v) { // places that match what is typed, from what is already on this device
+    const w = v.toLowerCase(), live = S.topics.filter((t) => !t.archived);
+    const key = v.match(/(?:^|\s)(from|in):"?[@#]?([^"\s]*)$/i);
+    if (key) {
+      const part = key[2].toLowerCase();
+      return key[1].toLowerCase() === 'from' ? group('People', S.users.filter((u) => starts(u.name, part)).slice(0, 8).map((u) => [fill('from', u.name), esc(u.name)]))
+        : group('Topics', live.filter((t) => starts(t.name, part)).slice(0, 8).map((t) => topicRow(t, fill('in', t.name))));
+    }
+    if (!w) return group('Jump to', [...live].sort((a, b) => (b.unread > 0) - (a.unread > 0) || (b.last_activity || 0) - (a.last_activity || 0)).slice(0, 6).map((t) => topicRow(t)));
+    if (/(^|\s)(from|in|has):/i.test(v)) return '';
+    const bare = w.replace(/^[#@]/, '');
+    return group('Jump to', [...live.filter((t) => w[0] !== '@' && starts(t.name, bare)).slice(0, 5).map((t) => topicRow(t)), ...PAGES.filter((p) => /^\w/.test(w) && starts(p[1], w)).map(([i, n, h]) => [go(h), `${i} ${n}`])])
+      + group('People', S.users.filter((u) => w[0] !== '#' && starts(u.name, bare)).slice(0, 4).map((u) => [Object.assign(() => setText(`from:${quote(u.name)} `), { stay: true }), esc(u.name), 'See their messages']));
+  }
+  const show = (html) => {
+    box.innerHTML = html; paint();
+    for (const b of $$('.sr-item', box)) b.onclick = () => pick(Number(b.dataset.i));
+  };
+  const pick = (i) => { const act = items[i]; if (!act) return; if (!act.stay) { closeModal(); $('#app').classList.remove('drawer'); } act(); };
+  const find = debounce(async (v, my) => {
+    let r; try { r = await api('GET', `/api/search?q=${encodeURIComponent(v)}`); } catch (e) { return fail(e); }
+    if (my !== turn || !box.isConnected) return; // something newer was typed
+    const t = r.term, keep = sel; items = []; let html = jumps(input.value.trimStart());
+    html += group('Messages', r.messages.map((x) => [() => goMessage(x), hl(snip(x.body, t), t) || `📎 ${esc((x.attachments[0] || {}).filename || '')}`, `${esc(authorName(x))} in #${esc(x.topic_name)} · ${ago(x.created_at)}${x.parent_id ? ' · in a thread' : ''}`]));
+    html += group('Notes', r.notes.map((x) => [go(x.topic_name ? `#/t/${x.topic_name}/notes/${x.id}` : `#/notes/${x.id}`), `📝 ${hl(x.title, t)}`, `${x.topic_name ? '#' + esc(x.topic_name) + ' · ' : ''}${hl(snip(x.excerpt, t), t)}`]));
+    html += group('Ideas', r.ideas.map((x) => [() => { location.hash = x.topic_name ? `#/t/${x.topic_name}/ideas` : '#/ideas'; setTimeout(() => ideaModal(x), 150); }, `💡 ${hl(x.title, t)}`, `${STATUS[x.status]}${x.topic_name ? ' · #' + esc(x.topic_name) : ''}`]));
+    sel = Math.min(keep, Math.max(0, items.length - 1));
+    show(html || `<p class="muted small" style="padding:10px 12px">No results for “${esc(v)}”.</p>`);
   }, 180);
+  function run() {
+    const v = input.value.trimStart(), my = ++turn; sel = 0; items = [];
+    show(jumps(v) || (v.trim() ? '<p class="muted small" style="padding:10px 12px">Searching…</p>' : ''));
+    if (v.trim()) find(v.trim(), my);
+  }
+  for (const c of $$('[data-chip]', m)) c.onclick = () => setText(`${input.value.trim() ? input.value.trim() + ' ' : ''}${c.dataset.chip}${c.dataset.chip.endsWith(':') ? '' : ' '}`);
   input.oninput = run;
   input.onkeydown = (e) => {
-    if (e.key === 'ArrowDown') { sel = Math.min(sel + 1, items.length - 1); paint(); e.preventDefault(); }
+    if (e.key === 'ArrowDown') { sel = Math.max(0, Math.min(sel + 1, items.length - 1)); paint(); e.preventDefault(); }
     if (e.key === 'ArrowUp') { sel = Math.max(sel - 1, 0); paint(); e.preventDefault(); }
-    if (e.key === 'Enter' && items[sel]) { closeModal(); items[sel](); }
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); pick(sel); }
   };
+  run();
 }
 // Scroll to a message in the open topic and highlight it, or open its thread.
 function jumpToMessage(m) {
@@ -1466,7 +1504,8 @@ document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { e.preventDefault(); return closeSuggest(); }
   }
   if (t.matches('.composer textarea') && (e.metaKey || e.ctrlKey) && !e.shiftKey) {
-    const f = { b: 'bold', i: 'italic', e: 'code', k: 'link' }[e.key.toLowerCase()];
+    const picked = e.target.selectionStart !== e.target.selectionEnd; // ⌘K links the selected words; with nothing selected it opens search
+    const f = { b: 'bold', i: 'italic', e: 'code', k: picked ? 'link' : '' }[e.key.toLowerCase()];
     if (f) { e.preventDefault(); e.stopImmediatePropagation(); return formatText(t.closest('form'), f); }
   }
   if (e.key === 'Escape' && $('.msg-menu')) { $$('.msg-menu').forEach((p) => p.remove()); $$('.msg.menu-open').forEach((x) => x.classList.remove('menu-open')); return; }
