@@ -23,6 +23,7 @@ async function api(method, path, body, headers) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && S.me) checkKey(); // the key was replaced on another device
   if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status, data });
   return data;
 }
@@ -52,7 +53,8 @@ function ago(ts) {
   if (s < 86400 * 7) return `${Math.round(s / 86400)}d ago`;
   return new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
-const avatar = (u, cls = '') => `<div class="avatar ${cls}" style="background:${u?.color || '#999'}" title="${esc(u?.name || '')}">${esc((u?.name || '?')[0].toUpperCase())}</div>`;
+const photoOf = (u) => { const known = u && u.id && (S.me && S.me.id === u.id ? S.me : S.users.find((x) => x.id === u.id)); return (known || u || {}).photo || ''; };
+const avatar = (u, cls = '') => photoOf(u) ? `<div class="avatar photo ${cls}" style="background-image:url('${esc(photoOf(u))}')" title="${esc(u.name || '')}"></div>` : `<div class="avatar ${cls}" style="background:${u?.color || '#999'}" title="${esc(u?.name || '')}">${esc((u?.name || '?')[0].toUpperCase())}</div>`;
 const currentTopic = () => S.topics.find((t) => t.id === S.route.topicId) || null;
 const topicById = (id) => S.topics.find((t) => t.id === id);
 const userByName = (n) => S.users.find((u) => u.name.toLowerCase() === String(n).toLowerCase());
@@ -63,14 +65,45 @@ function decorate(root) {
 }
 
 // ------------------------------------------------------------------ boot / join
+// Server briefly away (an update, bad wifi): wait for it. It is no reason to sign anyone out.
+async function keepTrying(fn) {
+  for (let wait = 1000; ; wait = Math.min(wait * 1.6, 10_000)) {
+    try { return await fn(); } catch { toast('Can’t reach Loft. Trying again…'); await new Promise((r) => setTimeout(r, wait)); }
+  }
+}
+// Which saved key works? "next" is one being switched to: it is saved before the server is asked to change.
+// null = none of them; throws when the server can't be asked.
+async function findKey() {
+  for (const key of new Set([localStorage.getItem('loft_token'), localStorage.getItem('loft_token_next'), S.token])) {
+    if (!key) continue;
+    const r = await fetch('/api/me', { headers: { Authorization: `Bearer ${key}` } });
+    if (r.ok) return { key, user: (await r.json()).user };
+    if (r.status !== 401) throw new Error('not ready');
+  }
+  return null;
+}
+let checkingKey = false;
+async function checkKey() {
+  if (checkingKey) return; checkingKey = true;
+  try {
+    await new Promise((r) => setTimeout(r, 1200)); // if this device did it, let it save the new key first
+    const found = await findKey();
+    if (!found) { localStorage.removeItem('loft_token'); localStorage.removeItem('loft_token_next'); return location.reload(); }
+    if (found.user.id !== S.me.id) return location.reload();
+    S.token = found.key; localStorage.setItem('loft_token', found.key); localStorage.removeItem('loft_token_next');
+    connectEvents(true);
+  } catch {} finally { checkingKey = false; }
+}
 async function boot() {
-  S.config = await fetch('/api/config').then((r) => r.json());
+  S.config = await keepTrying(async () => { const r = await fetch('/api/config'); if (!r.ok) throw new Error('not ready'); return r.json(); });
   document.title = S.config.workspace;
   $('#join-workspace').textContent = S.config.workspace;
   $('#ws-name').textContent = S.config.workspace;
   $('#invite-row').hidden = !S.config.invite_required;
   if (S.token) {
-    try { S.me = (await api('GET', '/api/me')).user; } catch { S.token = null; localStorage.removeItem('loft_token'); }
+    const found = await keepTrying(findKey);
+    if (found) { S.token = found.key; S.me = found.user; localStorage.setItem('loft_token', found.key); } else { S.token = null; localStorage.removeItem('loft_token'); }
+    localStorage.removeItem('loft_token_next');
   }
   if (!S.me) return showJoin();
   await startApp();
@@ -81,6 +114,7 @@ function showJoin() {
   const form = $('#join-form');
   const invite = new URLSearchParams(location.search).get('invite');
   if (invite) form.invite.value = invite;
+  if (!matchMedia('(hover: none)').matches) form.elements.name.focus(); // on phones this opens the keyboard and scrolls the page away
   form.onsubmit = async (e) => {
     e.preventDefault();
     $('#join-error').textContent = '';
@@ -101,12 +135,13 @@ function showJoin() {
 }
 
 function renderMe() {
-  $('#me').innerHTML = `${avatar(S.me, 'sm')}<span class="me-text"><span title="Change your name" data-action="rename-me">${esc(S.me.name)}</span><button type="button" class="me-status" data-action="status-open">${statusFor(S.me.id) ? esc(statusLine(statusFor(S.me.id))) : 'Set a status'}</button></span><button class="icon-btn" title="Theme" data-action="theme-open">🎨</button><button class="icon-btn" title="Notifications" data-action="notify-open">🔔</button><button class="icon-btn" title="Sign out" data-action="logout">⎋</button>`;
+  $('#me').innerHTML = `<a href="#/account" class="me-avatar" aria-label="Your account">${avatar(S.me, 'sm')}</a><span class="me-text"><a href="#/account" title="Your account">${esc(S.me.name)}</a><button type="button" class="me-status" data-action="status-open">${statusFor(S.me.id) ? esc(statusLine(statusFor(S.me.id))) : 'Set a status'}</button></span><a href="#/account" class="icon-btn me-gear" title="Account and settings" aria-label="Account and settings">⚙️</a>`;
+  if (S.route.tab === 'account') renderAccountProfile();
 }
 
 async function startApp() {
   $('#app').hidden = false;
-  const [{ topics }, users] = await Promise.all([api('GET', '/api/topics'), api('GET', '/api/users')]);
+  const [{ topics }, users] = await keepTrying(() => Promise.all([api('GET', '/api/topics'), api('GET', '/api/users')]));
   S.topics = topics; S.users = users.users; S.online = new Set(users.online);
   renderMe();
   renderTeam();
@@ -218,7 +253,7 @@ async function refreshAiStatus() {
   btn.classList.toggle('connected', r.connected);
   btn.innerHTML = r.connected ? '<span class="ai-dot"></span>AI connected' : '✦ Connect AI';
   btn.title = r.connected ? `Connected: ${r.clients.filter((c) => Date.now() - c.last_seen < 30 * 864e5).map((c) => c.label).join(', ')}` : 'Connect Claude or another AI app';
-  if ($('#ai-status')) $('#ai-status').outerHTML = aiStatusHtml();
+  for (const el of $$('#ai-status')) el.outerHTML = aiStatusHtml(); // the account page and the Connect AI window can both show it
 }
 const aiStatusHtml = () => {
   const r = S.ai || { connected: false, clients: [] };
@@ -260,6 +295,7 @@ function handleEvent(ev) {
     case 'ai.connected': if (ev.user_id === S.me.id) { refreshAiStatus(); toast(`✦ ${ev.client.label} is connected to Loft`); } break;
     case 'user.joined': if (!S.users.some((u) => u.id === ev.user.id)) S.users.push(ev.user); renderTeam(); break;
     case 'messages.cleared': S.messages = []; closeThread(); refreshTopics(); refreshNewCount(); refreshLater(); reloadView(); toast('The workspace content was wiped'); break;
+    case 'signed.out': checkKey(); break;
     case 'user.updated': {
       const i = S.users.findIndex((u) => u.id === ev.user.id); if (i >= 0) S.users[i] = ev.user; else S.users.push(ev.user);
       if (S.me && S.me.id === ev.user.id) S.me = ev.user;
@@ -337,7 +373,7 @@ function handleEvent(ev) {
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
   if (parts[0] === 't' && parts[1]) return { topic: parts[1].toLowerCase(), tab: parts[2] || 'chat', noteId: parts[3] ? Number(parts[3]) : null };
-  if (['new', 'later', 'notes', 'ideas', 'pins', 'calendar', 'map'].includes(parts[0])) return { topic: null, tab: parts[0], noteId: parts[1] ? Number(parts[1]) : null };
+  if (['new', 'later', 'account', 'notes', 'ideas', 'pins', 'calendar', 'map'].includes(parts[0])) return { topic: null, tab: parts[0], noteId: parts[1] ? Number(parts[1]) : null };
   return null;
 }
 const EVERYONE = ['everyone', 'channel', 'here'];
@@ -380,6 +416,7 @@ async function onRoute() {
     if (r.tab === 'chat') { if (!sameView) await loadChat(); }
     else if (r.tab === 'new') { if (!sameView) await loadNew(); }
     else if (r.tab === 'later') { if (!sameView) await loadLater(); }
+    else if (r.tab === 'account') { if (!sameView) await loadAccount(); }
     else if (r.tab === 'notes') { if (!sameView) await loadNotes(); selectNote(r.noteId); }
     else if (r.tab === 'ideas') { if (!sameView) await loadIdeas(); }
     else if (r.tab === 'pins') { if (!sameView) await loadPins(); }
@@ -419,7 +456,7 @@ function maybeNotify(m) {
 }
 // The iPhone app: real push notifications through Apple, so they arrive even when the app is closed.
 const IOS_APP = /LoftiOS/.test(navigator.userAgent) && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.loft;
-window.loftNativePush = async (token, env) => { if (!S.token) return; S.pushToken = token; try { await api('POST', '/api/push/register', { token, env }); } catch (e) { console.error('push register', e); } };
+window.loftNativePush = async (token, env) => { if (!S.token) return; S.pushToken = token; S.pushEnv = env; try { await api('POST', '/api/push/register', { token, env }); } catch (e) { console.error('push register', e); } };
 async function iosPushTest() {
   try { await api('POST', '/api/push/test', {}); toast('Sent. It should reach your phone in a few seconds.'); } catch (e) { toast(e.message || 'Could not send a test'); }
 }
@@ -487,8 +524,8 @@ function renderTabbar() {
 function renderHeader() {
   const t = currentTopic(); const tab = S.route.tab;
   if (!t) {
-    const title = { new: '⚡ New', later: '⏰ Later', notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar', map: '✦ Idea map' }[tab] || '';
-    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'new' ? 'Threads and mentions you haven’t seen yet' : tab === 'later' ? 'Only you can see this' : tab === 'map' ? 'How your team’s ideas connect · kept up to date by AI' : 'Across every topic'}</span></div>`;
+    const title = { new: '⚡ New', later: '⏰ Later', account: 'Your account', notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar', map: '✦ Idea map' }[tab] || '';
+    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'new' ? 'Threads and mentions you haven’t seen yet' : tab === 'later' ? 'Only you can see this' : tab === 'account' ? 'Profile and settings' : tab === 'map' ? 'How your team’s ideas connect · kept up to date by AI' : 'Across every topic'}</span></div>`;
     return;
   }
   const tabs = [['chat', 'Chat', ''], ['notes', 'Notes', t.note_count], ['ideas', 'Ideas', t.open_ideas], ['calendar', 'Calendar', t.upcoming_events], ['pins', 'Pinned', '']];
@@ -1154,7 +1191,7 @@ function openModal(html, { form = false, cls = '' } = {}) {
   for (const b of $$('[data-close]', root)) b.onclick = closeModal;
   return $('.modal', root);
 }
-function themeModal() {
+function themeGrid() {
   const T = window.loftTheme, cur = T.get();
   const sw = (c) => `<i class="s" style="background:${c[0]}"></i><div class="m" style="background:${c[1]}"><b style="background:${c[3]}"></b><b style="background:${c[3]}"></b><u style="background:${c[2]}"></u></div>`;
   const card = (id) => {
@@ -1162,9 +1199,7 @@ function themeModal() {
     const body = half ? `<div class="sw">${sw(T.themes.light)}<div style="width:1px;background:rgba(128,128,128,.4)"></div>${sw(T.themes.dark)}</div>` : `<div class="sw">${sw(T.themes[id])}</div>`;
     return `<button type="button" class="theme-card ${id === cur ? 'on' : ''}" data-action="theme-pick" data-theme="${id}">${body}<span class="n">${esc(T.labels[id])}</span></button>`;
   };
-  openModal(`<h3>🎨 Theme</h3><p class="muted" style="margin:0 0 6px;font-size:13px">Pick how Loft looks. It's saved on this device.</p>
-    <div class="theme-grid">${T.order.map(card).join('')}</div>
-    <div class="actions"><button type="button" class="btn primary" data-close>Done</button></div>`);
+  return `<div class="theme-grid">${T.order.map(card).join('')}</div>`;
 }
 function clearAllModal() {
   const m = openModal(`<h3 style="color:#e5484d">Wipe all content</h3>
@@ -1173,18 +1208,6 @@ function clearAllModal() {
     <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" style="background:#e5484d" disabled>Delete everything</button></div>`, { form: true });
   const go = $('button.primary', m); m.c.oninput = () => { go.disabled = m.c.value.trim() !== 'DELETE'; };
   m.onsubmit = async (e) => { e.preventDefault(); if (m.c.value.trim() !== 'DELETE') return; try { const r = await api('POST', '/api/admin/clear-messages', { confirm: 'DELETE ALL MESSAGES' }); closeModal(); toast(`Wiped: ${r.deleted} messages and all notes, ideas and events`); } catch (err) { toast(err.message); } };
-}
-function renameModal() {
-  const m = openModal(`<h3>Change your name</h3>
-    <label>Name<input name="name" maxlength="32" required></label>
-    ${S.users[0] && S.users.reduce((a, u) => Math.min(a, u.id), Infinity) === S.me.id ? '<p class="muted" style="margin:14px 0 0;font-size:12.5px">Workspace owner: <a href="#" data-action="clear-all-open" style="color:#e5484d">Wipe all content…</a></p>' : ''}
-    <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save</button></div>`, { form: true });
-  m.name.value = S.me.name; m.name.select();
-  m.onsubmit = async (e) => {
-    e.preventDefault();
-    try { const r = await api('PATCH', '/api/me', { name: m.name.value.trim() }); closeModal(); handleEvent({ type: 'user.updated', user: r.user }); toast(`You're now ${r.user.name}`); }
-    catch (err) { toast(err.message || 'Could not change name'); }
-  };
 }
 function closeModal() { $('#modal-root').innerHTML = ''; }
 
@@ -1243,7 +1266,7 @@ function searchModal() {
   const snip = (text, t) => { const i = Math.max(0, text.toLowerCase().indexOf(t.toLowerCase())); return text.slice(Math.max(0, i - 40), i + 120).replace(/\s+/g, ' '); };
   const paint = () => $$('.sr-item', m).forEach((el, i) => { el.classList.toggle('sel', i === sel); if (i === sel) el.scrollIntoView({ block: 'nearest' }); });
   const setText = (v) => { input.value = v; input.focus(); input.setSelectionRange(v.length, v.length); run(); };
-  const PAGES = [['⚡', 'New', '#/new'], ['⏰', 'Later', '#/later'], ['📝', 'All notes', '#/notes'], ['💡', 'Ideas board', '#/ideas'], ['✦', 'Idea map', '#/map'], ['📅', 'Calendar', '#/calendar'], ['📌', 'Pinned', '#/pins']];
+  const PAGES = [['⚡', 'New', '#/new'], ['⏰', 'Later', '#/later'], ['📝', 'All notes', '#/notes'], ['💡', 'Ideas board', '#/ideas'], ['✦', 'Idea map', '#/map'], ['📅', 'Calendar', '#/calendar'], ['📌', 'Pinned', '#/pins'], ['⚙️', 'Account and settings', '#/account']];
   const go = (href) => () => { location.hash = href; };
   const fill = (key, name) => Object.assign(() => setText(`${input.value.replace(/\S*$/, '')}${key}:${quote(name)} `), { stay: true });
   const group = (title, rows) => { if (!rows.length) return ''; return `<div class="sr-group">${title}</div>${rows.map(([act, html, meta = '']) => { items.push(act); return `<button type="button" class="sr-item" data-i="${items.length - 1}"><span class="snip">${html}</span>${meta ? `<span class="meta">${meta}</span>` : ''}</button>`; }).join('')}`; };
@@ -1393,15 +1416,13 @@ document.addEventListener('click', async (e) => {
       case 'notify-open': return notifyModal();
       case 'open-new': return openThread(Number(el.dataset.root), Number(el.dataset.latest)).catch(fail);
       case 'new-read-all': return api('POST', '/api/new/read', {}).then(() => loadNew(true)).catch(fail);
-      case 'rename-me': return renameModal();
-      case 'theme-open': return themeModal();
       case 'who-reacted': { $$('.msg-menu').forEach((p) => p.remove()); $$('.msg.menu-open').forEach((x) => x.classList.remove('menu-open')); return whoReacted(id); }
       case 'theme-pick': { window.loftTheme.set(el.dataset.theme); $$('.theme-card').forEach((c) => c.classList.toggle('on', c.dataset.theme === el.dataset.theme)); return; }
       case 'clear-all-open': e.preventDefault(); return clearAllModal();
       case 'notify-enable': return notifyEnable();
       case 'ios-push-test': return iosPushTest();
       case 'notify-test': return notifyTest();
-      case 'logout': if (confirm('Sign out? Copy your sign-in key first (Connect AI) if you want to sign back in as the same person.')) { if (S.pushToken) { try { await api('POST', '/api/push/unregister', { token: S.pushToken }); } catch {} } localStorage.removeItem('loft_token'); location.reload(); } return;
+      case 'logout': return signOutModal();
       case 'summarize-hint': {
         const t = currentTopic();
         await navigator.clipboard.writeText(`Summarize #${t.name} in Loft from the last 3 days: key decisions, open questions, action items with owners, and new ideas. Then save the summary as a note in #${t.name}.`).catch(() => {});
