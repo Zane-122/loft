@@ -91,9 +91,13 @@ const PROBLEM = {
   network: () => 'The speech recognition can’t be reached. Check your connection, then try again.',
   other: (m) => m || 'Listening didn’t start. Try again.',
 };
+// Mac and iPhone apps from before Talk have no way to ask for the microphone, so say that instead of leaving people waiting for the question.
+const tooOld = () => (DESKTOP && DESKTOP.platform === 'darwin' && !DESKTOP.voiceStart ? '<b>This version of the Loft app can’t use your microphone.</b> To talk right now, open Loft in Chrome or Safari. Or stay here: '
+  : iosApp && Number(iosApp[1]) < 1.3 ? '<b>This version of the Loft app can’t use your microphone.</b> For now: ' : '');
 const typeHelp = () => (DESKTOP && DESKTOP.platform === 'win32' || /Windows/.test(ua) ? 'Click in the box, press <kbd>Windows</kbd> + <kbd>H</kbd> and talk.'
   : onIos || onAndroid ? 'Tap the box, then the microphone on your keyboard, and talk.'
   : DESKTOP && DESKTOP.platform === 'darwin' ? 'Click in the box, choose <b>Edit → Start Dictation</b> at the top of the screen, and talk.' : 'Use your computer’s dictation, or type or paste what was said.');
+const talkHelp = () => { const old = tooOld(), h = typeHelp(); return old ? old + h[0].toLowerCase() + h.slice(1) : h; };
 
 // ------------------------------------------------------------------ one talk, from pressing Talk to Done
 function heard(r, s) {
@@ -270,8 +274,8 @@ const hintFor = (r) => (r.ending === 'offline' ? 'Can’t reach Loft. Your words
 function liveCard(r) {
   const buttons = `<span class="spacer"></span><button class="btn sm ghost" data-action="talk-cancel" ${r.ending ? 'disabled' : ''}>Cancel</button>`;
   if (r.problem) return `<div class="talk stuck"><div class="talk-bar"><b>${esc(r.problem)}</b></div><div class="talk-bar">${r.said ? '<button class="btn sm primary" data-action="talk-done">Keep what I said</button>' : ''}<button class="btn sm ${r.said ? '' : 'primary'}" data-action="talk-retry">Try again</button><button class="btn sm" data-action="talk-type">Type it instead</button>${buttons}</div></div>`;
-  return `<div class="talk on ${r.ending ? 'ending' : ''}"><div class="talk-bar"><span class="talk-dot"></span><b id="talk-time">${r.t0 ? clock(Date.now() - r.t0) : '0:00'}</b><span class="muted" id="talk-hint"></span>${buttons}<button class="btn sm primary" data-action="talk-done" ${r.ending || !r.on ? 'disabled' : ''}>Done</button></div>
-    ${r.type ? `<p class="talk-help">${typeHelp()} Press <b>Done</b> when you’re finished.</p><textarea data-talk-type placeholder="Your words show up here" ${r.ending ? 'disabled' : ''}></textarea>` : '<div class="talk-words" id="talk-words"><span></span><span class="live"></span></div>'}</div>`;
+  return `<div class="talk on ${r.ending ? 'ending' : ''}"><div class="talk-bar">${r.type ? '<b>Dictate or type</b>' : `<span class="talk-dot"></span><b id="talk-time">${r.t0 ? clock(Date.now() - r.t0) : '0:00'}</b>`}<span class="muted" id="talk-hint"></span>${buttons}<button class="btn sm primary" data-action="talk-done" ${r.ending || !r.on ? 'disabled' : ''}>Done</button></div>
+    ${r.type ? `<p class="talk-help">${talkHelp()} Press <b>Done</b> when you’re finished.</p><textarea data-talk-type placeholder="Your words show up here" ${r.ending ? 'disabled' : ''}></textarea>` : '<div class="talk-words" id="talk-words"><span></span><span class="live"></span></div>'}</div>`;
 }
 function otherCard(t) {
   const mine = t.ai_user === S.me.id, ai = mine ? `Your ${DESKTOP && myAgent() ? agentLabel(myAgent()) : 'AI'}` : `${esc(t.ai_by)}’s AI`;
@@ -325,7 +329,7 @@ function strip(r) {
   let el = $('#talk-strip');
   if (!r || !r.noteId) { if (el) el.remove(); return; }
   if (!el) { el = document.createElement('div'); el.id = 'talk-strip'; el.className = 'talk-strip'; $('#main-body').before(el); }
-  el.innerHTML = `<span class="talk-dot"></span><b id="strip-time">${r.t0 ? clock(Date.now() - r.t0) : '0:00'}</b><a ${r.gone ? '' : `href="#/notes/${r.noteId}"`}>${r.problem ? 'Listening stopped' : r.ending ? 'Finishing' : 'Listening'} · ${esc(r.title)}</a><span class="spacer"></span><button class="btn sm primary" data-action="talk-done" ${r.ending ? 'disabled' : ''}>Done</button>`;
+  el.innerHTML = `${r.type ? '' : `<span class="talk-dot"></span><b id="strip-time">${r.t0 ? clock(Date.now() - r.t0) : '0:00'}</b>`}<a ${r.gone ? '' : `href="#/notes/${r.noteId}"`}>${r.problem ? 'Listening stopped' : r.ending ? 'Finishing' : r.type ? 'Not finished yet' : 'Listening'} · ${esc(r.title)}</a><span class="spacer"></span><button class="btn sm primary" data-action="talk-done" ${r.ending ? 'disabled' : ''}>Done</button>`;
 }
 async function refreshTalks(noteId) {
   if (here(noteId)) { try { const d = await api('GET', `/api/notes/${noteId}`); if (here(noteId)) S.talks = d.talks; } catch { /* the note is gone */ } }

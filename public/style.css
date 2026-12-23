@@ -208,6 +208,7 @@ label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; color: var(-
 .talk-words:empty, .talk-words:not(:has(span:not(:empty))):has(span) { display: none; }
 .talk-words .live, .talk.busy .talk-words, .talk:not(.on) > .talk-words { color: var(--muted); }
 .talk-help { margin: 0; font-size: 13.5px; color: var(--muted); }
+.talk-help b { color: var(--text); }
 .talk textarea { min-height: 110px; max-height: 40vh; background: var(--bg); line-height: 1.6; font-size: 15px; resize: vertical; }
 .talk-undo { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); margin: 0 0 14px; }
 .talk-strip { display: flex; align-items: center; gap: 8px; padding: 6px 20px; font-size: 13.5px; background: var(--danger-soft); color: var(--danger-text); border-bottom: 1px solid var(--line); }
