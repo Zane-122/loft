@@ -225,12 +225,19 @@ function renderListening() {
   const t = S.thread && S.thread.root, id = t && listeningAgent({ topic_id: t.topic_id, id: t.id, parent_id: t.id });
   el.hidden = !id; if (id) el.innerHTML = `<span class="dots ai"><i></i><i></i><i></i></span> ✦ ${esc(S.me.name)}'s ${esc(agentLabel(id))} is listening here. No need to @tag it.`;
 }
+// Your AI changed something it made earlier instead of posting it again: show you where.
+const agentChanges = []; // not shown yet, oldest first: { m, at }
+function showChange(m) {
+  const el = $(`#thread-msg-${m.id}`) || $(`#main-msg-${m.id}`);
+  if (!el) return toast(`✦ Changed in #${m.topic_name}`, { action: 'Show', onAction: () => { location.hash = `#/m/${m.id}`; } });
+  el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); el.classList.add('flash');
+}
 async function askAgent(m, id, followup = false) {
   if (agentHandled.has(m.id)) return; agentHandled.add(m.id);
   const root = m.parent_id || m.id; const busyKey = `${m.topic_id}:${root}`;
   agentBusy.set(busyKey, id); renderTyping();
   if (!m.parent_id && S.route.topicId === m.topic_id) await openThread(m.id).catch(() => {}); else renderThreadMessages(true);
-  const text = m.body.replace(agentRe(id), '$1').trim() || m.body;
+  const text = m.body.replace(agentRe(id), '$1').trim() || m.body, asked = Date.now();
   let res;
   try { res = await DESKTOP.agentAsk({ agent: id, token: S.token, text, topic: m.topic_name, messageId: m.id, parentId: m.parent_id || 0, author: S.me.name, followup }); }
   catch (e) { res = { ok: false, error: e.message }; }
@@ -238,7 +245,7 @@ async function askAgent(m, id, followup = false) {
   if (!res.ok) return toast(`✦ ${res.error}`);
   if (res.listen) agentListen.set(listenKey(m, id), Date.now()); else agentListen.delete(listenKey(m, id));
   renderListening();
-  if (res.silent || !res.text) return;
+  if (res.silent || !res.text) { const i = agentChanges.findIndex((c) => c.at >= asked); if (i >= 0) showChange(agentChanges.splice(i, 1)[0].m); return; }
   try {
     const { message } = await api('POST', `/api/topics/${m.topic_id}/messages`, { body: res.text, parent_id: root }, { 'X-Loft-Client': 'mcp', 'X-Loft-Agent': agentLabel(id) });
     if (S.thread && S.thread.root.id === root && !S.thread.replies.some((x) => x.id === message.id)) { S.thread.replies.push(message); renderThreadMessages(true); }
@@ -334,7 +341,7 @@ function handleEvent(ev) {
     }
     case 'live.changed': liveChanged(ev); break;
     case 'message.updated': {
-      const m = ev.message;
+      const m = ev.message; if (ev.by_ai && m.user.id === S.me.id) { agentChanges.push({ m, at: Date.now() }); agentChanges.splice(0, agentChanges.length - 10); }
       const i = S.messages.findIndex((x) => x.id === m.id);
       if (i >= 0 && S.editingId !== m.id) { S.messages[i] = m; renderMessages(); }
       if (S.thread) {
