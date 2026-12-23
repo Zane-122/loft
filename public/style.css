@@ -190,7 +190,34 @@ label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; color: var(-
 /* ---------- notes */
 .notes-layout { display: grid; grid-template-columns: 270px 1fr; flex: 1; min-height: 0; }
 .notes-list { border-right: 1px solid var(--line); overflow-y: auto; padding: 12px 10px; display: grid; align-content: start; gap: 4px; background: var(--bg-soft); }
-.notes-list .btn { margin-bottom: 8px; }
+.notes-new { display: flex; gap: 6px; margin-bottom: 8px; }
+.notes-new .btn.primary { flex: 1; }
+.notes-new .btn:disabled, .note-toolbar .btn:disabled, .talk .btn:disabled { opacity: .5; cursor: default; }
+.talk { border: 1px solid var(--line); background: var(--bg-soft); border-radius: 12px; padding: 12px 14px; margin: 4px 0 18px; display: grid; gap: 10px; }
+.talk.on { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); }
+.talk.stuck { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-text); }
+.talk-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 14px; }
+.talk-bar .spacer, .talk-strip .spacer { flex: 1; }
+.talk-bar #talk-time, .talk-strip b { font-variant-numeric: tabular-nums; }
+.talk-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); flex: none; margin: 0 3px; box-shadow: 0 0 0 calc(var(--lv, 0) * 7px) color-mix(in srgb, var(--danger) 25%, transparent); transition: box-shadow .1s; animation: talkdot 1.6s ease-in-out infinite; }
+@keyframes talkdot { 50% { opacity: .45; } }
+.talk.ending .talk-dot { background: var(--muted); }
+.talk-spark { color: var(--accent-text); }
+.talk.busy .talk-spark { animation: talkdot 1.2s ease-in-out infinite; }
+.talk-words { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; font-size: 15px; max-height: 32vh; overflow-y: auto; }
+.talk-words:empty, .talk-words:not(:has(span:not(:empty))):has(span) { display: none; }
+.talk-words .live, .talk.busy .talk-words, .talk:not(.on) > .talk-words { color: var(--muted); }
+.talk-help { margin: 0; font-size: 13.5px; color: var(--muted); }
+.talk textarea { min-height: 110px; max-height: 40vh; background: var(--bg); line-height: 1.6; font-size: 15px; resize: vertical; }
+.talk-undo { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); margin: 0 0 14px; }
+.talk-strip { display: flex; align-items: center; gap: 8px; padding: 6px 20px; font-size: 13.5px; background: var(--danger-soft); color: var(--danger-text); border-bottom: 1px solid var(--line); }
+.talk-strip a { color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.said { border-top: 1px solid var(--line); margin-top: 22px; padding-top: 12px; font-size: 14px; }
+.said + .said { margin-top: 12px; }
+.said summary { cursor: pointer; font-weight: 600; }
+.said summary .muted { font-weight: 400; font-size: 13px; margin-left: 4px; }
+.said-words { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; color: var(--muted); margin: 10px 0; }
+@media (prefers-reduced-motion: reduce) { .talk-dot, .talk.busy .talk-spark { animation: none; } }
 .note-item { text-align: left; border: 1px solid transparent; background: transparent; border-radius: 8px; padding: 8px 10px; display: grid; gap: 2px; }
 .note-item:hover { background: var(--bg-hover); }
 .note-item.active { background: var(--bg); border-color: var(--line); box-shadow: 0 1px 2px var(--bg-hover); }
@@ -705,10 +732,14 @@ form.composer.drop .composer-box { outline: 2px dashed var(--accent); outline-of
   .notes-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .notes-list { display: flex; flex-direction: row; align-items: stretch; gap: 8px; overflow-x: auto; overflow-y: hidden; padding: 10px 12px; border-right: 0; border-bottom: 1px solid var(--line); scrollbar-width: none; }
   .notes-list::-webkit-scrollbar { display: none; }
-  .notes-list .btn { flex: none; margin: 0; align-self: center; white-space: nowrap; }
+  .notes-new { flex: none; margin: 0; align-self: center; }
+  .talk-strip { padding: 6px 12px; }
+  .talk .btn { min-height: 36px; }
   .note-item { flex: none; width: 58vw; max-width: 230px; background: var(--bg); border-color: var(--line); }
   .note-item.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
   .note-toolbar { padding: 8px 12px; flex-wrap: wrap; gap: 6px; }
+  .note-toolbar select { flex: 1 1 80px; min-width: 0; }
+  .note-toolbar .spacer, .note-toolbar [data-action="talk-here"] span { display: none; }
   .note-toolbar .save-state { flex-basis: 100%; order: 9; font-size: 11.5px; }
   .note-inner { padding-left: 14px !important; padding-right: 14px !important; }
 }

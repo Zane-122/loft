@@ -3,3 +3,4 @@ data/
 desktop/dist/
 .DS_Store
 *.log
+desktop/build/voice/

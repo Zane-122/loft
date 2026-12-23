@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createMcp, MAP_PROMPT } from './mcp/core.js';
+import { createMcp, MAP_PROMPT, organizePrompt } from './mcp/core.js';
 import { markdownToPdf } from './pdf.js';
 import { createApns } from './push.js';
 import { applyOp, framePage, liveProblem, LIVE_CSP, LIVE_MAX } from './live.js';
@@ -104,6 +104,27 @@ CREATE TABLE IF NOT EXISTS notes (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS note_talks (
+  id INTEGER PRIMARY KEY,
+  note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  text TEXT NOT NULL DEFAULT '',
+  seconds INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'talking',
+  error TEXT,
+  ai_user INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  claimed_at INTEGER,
+  claim_key TEXT,
+  tries INTEGER NOT NULL DEFAULT 0,
+  before_title TEXT,
+  before_body TEXT,
+  before_ai INTEGER,
+  after_version INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_talks_note ON note_talks(note_id);
+CREATE INDEX IF NOT EXISTS idx_talks_state ON note_talks(state);
 CREATE TABLE IF NOT EXISTS ideas (
   id INTEGER PRIMARY KEY,
   topic_id INTEGER REFERENCES topics(id) ON DELETE SET NULL,
@@ -593,11 +614,12 @@ function wasHere(user) {
 route('POST', '/api/me/here', ({ user, viaAi }) => { if (!viaAi) wasHere(user); return { ok: true }; });
 // Keys for one job of the person's own AI. They stop working after ten minutes.
 // A catch-up can only read. A scheduled task ("run") can do what the AI normally can, except set up or change schedules.
-const tempKeys = new Map(); // key -> { token, until, run }
-function tempKey(user, { run = false } = {}) {
+// Organizing a note ("note") can read, and change only that one note.
+const tempKeys = new Map(); // key -> { token, until, run, note, version }
+function tempKey(user, { run = false, note = null } = {}) {
   for (const [k, r] of tempKeys) if (r.until < now()) tempKeys.delete(k);
-  const key = `${run ? 'run' : 'read'}_${crypto.randomBytes(24).toString('base64url')}`;
-  tempKeys.set(key, { token: user.token, until: now() + 10 * 60_000, run }); // tied to the sign-in key, so replacing that ends this too
+  const key = `${run ? 'run' : note ? 'note' : 'read'}_${crypto.randomBytes(24).toString('base64url')}`;
+  tempKeys.set(key, { token: user.token, until: now() + 10 * 60_000, run, note, version: null }); // tied to the sign-in key, so replacing that ends this too
   return key;
 }
 route('POST', '/api/catchup', ({ user, viaAi }) => {
@@ -830,7 +852,8 @@ function laterFor(user) {
   const msgs = new Map(rows.length ? hydrateMessages(q(`${MSG_SELECT} WHERE m.id IN (${rows.map(() => '?').join(',')})`).all(...rows.map((r) => r.message_id))).map((m) => [m.id, m]) : []);
   const reminders = rows.map((r) => ({ id: r.id, remind_at: r.remind_at, due: !!r.fired, message: msgs.get(r.message_id) }));
   return { reminders, scheduled: q('SELECT * FROM scheduled WHERE user_id = ? ORDER BY send_at, id').all(user.id).map(schedOut), due: reminders.filter((r) => r.due).length,
-    schedules: q('SELECT * FROM schedules WHERE user_id = ? ORDER BY next_at IS NULL, next_at, id').all(user.id).map(planOut) };
+    schedules: q('SELECT * FROM schedules WHERE user_id = ? ORDER BY next_at IS NULL, next_at, id').all(user.id).map(planOut),
+    talks: q("SELECT id, note_id FROM note_talks WHERE COALESCE(ai_user, user_id) = ? AND state = 'waiting' ORDER BY id").all(user.id) };
 }
 route('GET', '/api/later', ({ user }) => laterFor(user));
 route('POST', '/api/reminders', ({ user, body }) => {
@@ -1056,7 +1079,7 @@ function runLater() {
     }).catch((e) => console.error('[push]', e.message));
   }
 }
-setInterval(() => { for (const run of [runLater, runSchedules]) try { run(); } catch (e) { console.error('[later]', e); } }, 5000).unref();
+setInterval(() => { for (const run of [runLater, runSchedules, runTalks]) try { run(); } catch (e) { console.error('[later]', e); } }, 5000).unref();
 
 route('GET', '/api/messages/:id', ({ params }) => ({ message: getMessage(params.id) }));
 route('GET', '/api/messages/:id/thread', ({ params }) => {
@@ -1216,7 +1239,7 @@ route('POST', '/api/admin/clear-messages', ({ user, body, viaAi }) => {
   for (const f of q('SELECT * FROM files').all()) removeFile(f);
   const n = q('SELECT COUNT(*) c FROM messages').get().c;
   q('DELETE FROM messages').run();
-  for (const t of ['notes', 'ideas', 'idea_votes', 'cal_events', 'map_edges', 'map_scanned', 'map_nodes', 'map_meta', 'scheduled', 'schedules']) q(`DELETE FROM ${t}`).run();
+  for (const t of ['note_talks', 'notes', 'ideas', 'idea_votes', 'cal_events', 'map_edges', 'map_scanned', 'map_nodes', 'map_meta', 'scheduled', 'schedules']) q(`DELETE FROM ${t}`).run();
   q('DELETE FROM reads').run(); q('DELETE FROM thread_reads').run(); q('DELETE FROM new_state').run();
   broadcast('messages.cleared', {});
   return { ok: true, deleted: n };
@@ -1261,7 +1284,10 @@ route('GET', '/api/notes', ({ query }) => {
     : q(`${NOTE_SELECT} ORDER BY n.updated_at DESC`).all();
   return { notes: rows.map((n) => noteOut(n, false)) };
 });
-route('GET', '/api/notes/:id', ({ params }) => ({ note: getNote(params.id) }));
+route('GET', '/api/notes/:id', ({ params }) => {
+  const note = getNote(params.id), talks = noteTalks(note.id);
+  return { note, talks, ...(talks.length ? { team: q('SELECT name FROM users ORDER BY id').all().map((u) => u.name) } : {}) };
+});
 route('POST', '/api/notes', ({ user, body, viaAi, origin }) => {
   const title = str(body.title, 200, 'title') || 'Untitled';
   const text = str(body.body, 200000, 'body') || '';
@@ -1295,6 +1321,7 @@ route('PATCH', '/api/notes/:id', ({ params, user, body, viaAi, origin }) => {
     .run(title, text, topicId, user.id, now(), viaAi ? 1 : 0, cur.id);
   const note = getNote(cur.id);
   broadcast('note.changed', { note, by: user.id, origin });
+  if (viaAi && body.body != null && !['append', 'prepend'].includes(body.mode)) talksInNote(cur, note);
   return { note };
 });
 route('DELETE', '/api/notes/:id', ({ params }) => {
@@ -1303,6 +1330,125 @@ route('DELETE', '/api/notes/:id', ({ params }) => {
   broadcast('note.deleted', { id: n.id, topic_id: n.topic_id });
   return { ok: true };
 });
+
+// ---------------------------------------------------------------- talking into a note
+// What someone said, written down while they talk. It stays with the note but apart from its text, so the AI that turns it into a
+// note can't change it. States: talking, waiting (for their own AI), working, done (it is in the note), kept (not in the note).
+const TALK_MAX = 200_000, TALK_IDLE = 30 * 60_000;
+const TALK_SELECT = 'SELECT k.*, u.name AS by_name, a.name AS ai_name FROM note_talks k JOIN users u ON u.id = k.user_id LEFT JOIN users a ON a.id = k.ai_user';
+const talkOut = (t, full = true) => ({ id: t.id, note_id: t.note_id, user_id: t.user_id, by: t.by_name, ai_user: t.ai_user ?? t.user_id, ai_by: t.ai_name || t.by_name, state: t.state, error: t.error, seconds: t.seconds, length: t.text.length,
+  undo: t.state === 'done' && t.before_body != null ? t.after_version : null, created_at: t.created_at, updated_at: t.updated_at, ...(full ? { text: t.text } : {}) });
+const noteTalks = (noteId) => q(`${TALK_SELECT} WHERE k.note_id = ? ORDER BY k.id`).all(noteId).map((t) => talkOut(t));
+const getTalk = (id, user, whose = 'user_id') => { // whose: the person who talked, or the person whose AI organizes it
+  const t = q(`${TALK_SELECT} WHERE k.id = ?`).get(Number(id));
+  return t && (!user || (whose === 'ai' ? t.ai_user ?? t.user_id : t.user_id) === user.id) ? t : fail(404, 'What was said is not here anymore');
+};
+const notAi = (viaAi) => { if (viaAi) fail(403, 'Only you can do this, not an AI'); };
+function setTalk(id, cols, extra = {}) {
+  const keys = Object.keys(cols);
+  q(`UPDATE note_talks SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(...Object.values(cols), now(), id);
+  const t = getTalk(id);
+  broadcast('note.talk', { talk: talkOut(t, false), ...extra });
+  if (cols.state) sendToUser(t.ai_user ?? t.user_id, 'later.changed');
+  return t;
+}
+function dropTalk(t) {
+  q('DELETE FROM note_talks WHERE id = ?').run(t.id);
+  broadcast('note.talk', { gone: t.id, note_id: t.note_id });
+  sendToUser(t.ai_user ?? t.user_id, 'later.changed');
+}
+// Nothing was said and the page is gone: a note that was only made for this talk goes too.
+function dropLeftover(t) {
+  dropTalk(t);
+  const n = q('SELECT * FROM notes WHERE id = ?').get(t.note_id);
+  if (!n || n.version !== 1 || n.body.trim() || !n.title.startsWith('Voice note, ') || noteTalks(n.id).length) return;
+  q('DELETE FROM notes WHERE id = ?').run(n.id);
+  broadcast('note.deleted', { id: n.id, topic_id: n.topic_id });
+}
+// New words are added at the end ("at" = how much the sender thinks is saved already), or "text" replaces everything.
+function talkWords(t, body) {
+  if (t.state === 'working') fail(409, 'Your AI is organizing this right now');
+  let text = t.text, extra = {};
+  if (body.text != null) { text = String(body.text); extra = { reload: true }; }
+  else if (body.add != null) {
+    if (Number(body.at) !== t.text.length) throw Object.assign(new HttpError(409, 'Some words are missing'), { extra: { at: t.text.length } });
+    text += String(body.add); extra = { at: t.text.length, add: String(body.add) };
+  }
+  if (text.length > TALK_MAX) fail(400, 'That is too long for one recording');
+  const seconds = Math.min(86400, Math.max(t.seconds, Math.round(Number(body.seconds)) || 0));
+  return { cols: { text, seconds }, extra };
+}
+// An AI rewrote the note: whatever was said and not in it yet is in it now. The text from before is kept for Undo.
+function talksInNote(before, note) {
+  for (const t of q("SELECT id FROM note_talks WHERE note_id = ? AND state IN ('waiting', 'working', 'kept')").all(note.id)) {
+    setTalk(t.id, { state: 'done', error: null, claimed_at: null, claim_key: null, before_title: before.title, before_body: before.body.trim() ? before.body : null, before_ai: before.via_ai ? 1 : 0, after_version: note.version }, { title: note.title });
+  }
+  q("UPDATE note_talks SET after_version = ? WHERE note_id = ? AND state = 'done' AND after_version = ? AND updated_at > ?").run(note.version, note.id, before.version, now() - 10 * 60_000); // it saved twice in one go
+}
+route('POST', '/api/notes/:id/talks', ({ params, user, viaAi }) => {
+  notAi(viaAi);
+  const note = getNote(params.id), ts = now();
+  const id = q("INSERT INTO note_talks (note_id, user_id, state, created_at, updated_at) VALUES (?, ?, 'talking', ?, ?)").run(note.id, user.id, ts, ts).lastInsertRowid;
+  const talk = getTalk(id);
+  broadcast('note.talk', { talk: talkOut(talk, false) });
+  return { talk: talkOut(talk) };
+});
+route('PATCH', '/api/talks/:id', ({ params, user, body, viaAi }) => {
+  notAi(viaAi);
+  const t = getTalk(params.id, user), { cols, extra } = talkWords(t, body);
+  return { talk: talkOut(setTalk(t.id, t.state === 'talking' ? cols : { ...cols, state: 'talking', error: null }, extra), false) };
+});
+route('POST', '/api/talks/:id/finish', ({ params, user, body, viaAi }) => {
+  notAi(viaAi);
+  const t = getTalk(params.id, user);
+  if (t.state !== 'talking' && (body.text != null ? String(body.text) === t.text : !body.add)) return { talk: talkOut(t, false) }; // finished already
+  const { cols, extra } = talkWords(t, body);
+  if (!cols.text.trim()) { (body.leaving ? dropLeftover : dropTalk)(t); return { talk: null }; }
+  return { talk: talkOut(setTalk(t.id, { ...cols, state: 'waiting', error: null, tries: 0 }, extra), false) };
+});
+route('POST', '/api/talks/:id/organize', ({ params, user, viaAi }) => {
+  notAi(viaAi);
+  const t = getTalk(params.id);
+  if (t.state !== 'kept') fail(400, 'This is already being organized');
+  return { talk: talkOut(setTalk(t.id, { state: 'waiting', error: null, tries: 0, ai_user: user.id }), false) }; // whoever asks, their AI does it
+});
+route('POST', '/api/talks/:id/claim', ({ params, user, viaAi }) => {
+  notAi(viaAi);
+  const t = getTalk(params.id, user, 'ai');
+  if (t.state !== 'waiting') return { claimed: false };
+  const key = tempKey(user, { note: t.note_id });
+  setTalk(t.id, { state: 'working', claimed_at: now(), claim_key: key, tries: t.tries + 1 });
+  return { claimed: true, key, prompt: organizePrompt({ id: t.note_id, name: user.name }) };
+});
+route('POST', '/api/talks/:id/done', ({ params, user, body, viaAi }) => {
+  notAi(viaAi);
+  tempKeys.delete(String(body.key || ''));
+  const t = getTalk(params.id, user, 'ai');
+  if (t.state !== 'working' || body.key !== t.claim_key) return { talk: talkOut(t, false) }; // saved, or taken over after it ran out of time
+  const why = String(body.error || body.text || 'Your AI did not save the note').trim().slice(0, 300);
+  return { talk: talkOut(setTalk(t.id, { state: 'kept', error: why, claimed_at: null, claim_key: null }), false) };
+});
+// Puts the note back to how it was before the AI worked the words in. Only while nobody has changed it since.
+route('POST', '/api/talks/:id/undo', ({ params, user, viaAi, origin }) => {
+  notAi(viaAi);
+  const t = getTalk(params.id), cur = getNote(t.note_id);
+  if (t.state !== 'done' || t.before_body == null) fail(400, 'There is nothing to undo');
+  if (cur.version !== t.after_version) fail(409, 'The note was changed since, so this can’t be undone');
+  q('UPDATE notes SET title = ?, body = ?, version = version + 1, via_ai = ?, updated_by = ?, updated_at = ? WHERE id = ?').run(t.before_title, t.before_body, t.before_ai || 0, user.id, now(), cur.id);
+  for (const x of q("SELECT id FROM note_talks WHERE note_id = ? AND state = 'done' AND after_version = ?").all(cur.id, t.after_version)) setTalk(x.id, { state: 'kept', error: null, before_title: null, before_body: null, after_version: null });
+  const note = getNote(cur.id);
+  broadcast('note.changed', { note, by: user.id, origin: null });
+  return { note };
+});
+route('DELETE', '/api/talks/:id', ({ params, viaAi }) => { notAi(viaAi); dropTalk(getTalk(params.id)); return { ok: true }; });
+function runTalks() {
+  for (const t of q("SELECT * FROM note_talks WHERE state = 'working' AND claimed_at < ?").all(now() - CLAIM_MS)) { // the app was closed halfway: offer it again, twice at most
+    setTalk(t.id, t.tries < 3 ? { state: 'waiting', claimed_at: null, claim_key: null } : { state: 'kept', claimed_at: null, claim_key: null, error: 'Your AI did not finish' });
+  }
+  for (const t of q("SELECT * FROM note_talks WHERE state = 'talking' AND updated_at < ?").all(now() - TALK_IDLE)) { // the app or phone it came from is gone
+    if (t.text.trim()) setTalk(t.id, { state: 'waiting' }); else dropLeftover(t);
+  }
+}
 
 // ---------------------------------------------------------------- idea map (read-only for people; the AI maintains it)
 db.exec(`CREATE TABLE IF NOT EXISTS map_nodes (
@@ -2012,7 +2158,7 @@ async function handleMcp(req, res, url) {
   if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST', 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Use POST (MCP streamable HTTP, JSON responses)' })); }
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : url.pathname.slice(5) || null;
-  const temp = tempKeys.get(token), pass = temp && temp.until > now() ? temp : null, readOnly = !!pass && !pass.run;
+  const temp = tempKeys.get(token), pass = temp && temp.until > now() ? temp : null, readOnly = !!pass && !pass.run && !pass.note;
   const user = userByToken(pass ? pass.token : token);
   if (!user) return send(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Not signed in: use your Loft sign-in key (Loft → Connect AI)' } });
   const body = await readBody(req, 40_000_000); // tool calls may carry a base64 PDF
@@ -2025,12 +2171,20 @@ async function handleMcp(req, res, url) {
     api: async (method, p, payload) => {
       if (readOnly && method !== 'GET') throw new Error('This key can only read Loft, not change it');
       if (pass && pass.run && method !== 'GET' && p.startsWith('/api/schedules')) throw new Error('A scheduled task cannot set up, change or delete schedules');
+      const oneNote = pass && pass.note ? `/api/notes/${pass.note}` : null;
+      if (oneNote && method !== 'GET') {
+        if (method !== 'PATCH' || p !== oneNote) throw new Error(`This key can only change note ${pass.note}`);
+        if (pass.version == null) throw new Error('Read the note with read_note before you change it');
+        payload = { ...payload, base_version: pass.version }; // never write over something a person typed in the meantime
+      }
       const r = await fetch(`http://127.0.0.1:${server.address().port}${p}`, {
         method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}`, 'X-Loft-Client': 'mcp', 'X-Loft-Base': `${proto}://${req.headers.host}`, ...(req.headers['x-loft-agent'] ? { 'X-Loft-Agent': String(req.headers['x-loft-agent']) } : {}) },
         body: payload ? JSON.stringify(payload) : undefined,
       });
       const data = await r.json().catch(() => ({}));
+      if (r.status === 409 && oneNote) throw new Error('Someone changed this note while you were working. Read it again with read_note, then save again');
       if (!r.ok) throw new Error(data.error || `Loft returned HTTP ${r.status}`);
+      if (oneNote && p === oneNote && data.note) pass.version = data.note.version;
       return data;
     },
   });

@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.2.0"
+    MARKETING_VERSION: "1.3.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   Loft:
@@ -28,7 +28,7 @@ targets:
       properties:
         CFBundleDisplayName: Loft
         UILaunchScreen: {}
-        UIBackgroundModes: [remote-notification]
+        UIBackgroundModes: [remote-notification, audio]   # audio: talking into a note goes on when the phone locks
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         ITSAppUsesNonExemptEncryption: false
@@ -36,3 +36,5 @@ targets:
           NSAllowsLocalNetworking: true
         NSPhotoLibraryUsageDescription: Attach photos and files to your Loft messages.
         NSCameraUsageDescription: Take a photo to attach to a Loft message.
+        NSMicrophoneUsageDescription: Loft listens while you talk into a note, and writes down what you say.
+        NSSpeechRecognitionUsageDescription: What you say is turned into text on your iPhone.
