@@ -396,7 +396,7 @@ function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
   if (parts[0] === 't' && parts[1]) return { topic: parts[1].toLowerCase(), tab: parts[2] || 'chat', noteId: parts[3] ? Number(parts[3]) : null };
   if (parts[0] === 'dm' && parts[1]) return { dm: parts[1].toLowerCase(), topic: null, tab: parts[2] === 'pins' ? 'pins' : 'chat', noteId: null };
-  if (['new', 'later', 'account', 'notes', 'ideas', 'pins', 'calendar'].includes(parts[0])) return { topic: null, tab: parts[0], noteId: parts[1] ? Number(parts[1]) : null };
+  if (['new', 'later', 'account', 'notes', 'ideas', 'pins', 'calendar', 'stats'].includes(parts[0])) return { topic: null, tab: parts[0], noteId: parts[1] ? Number(parts[1]) : null };
   return null;
 }
 const EVERYONE = ['everyone', 'channel', 'here'];
@@ -443,6 +443,7 @@ async function onRoute() {
     else if (r.tab === 'new') { if (!sameView) await loadNew(); }
     else if (r.tab === 'later') { if (!sameView) await loadLater(); }
     else if (r.tab === 'account') { if (!sameView) await loadAccount(); }
+    else if (r.tab === 'stats') { if (!sameView) await loadStats(); }
     else if (r.tab === 'notes') { if (!sameView) await loadNotes(); selectNote(r.noteId); }
     else if (r.tab === 'ideas') { if (!sameView) await loadIdeas(); }
     else if (r.tab === 'pins') { if (!sameView) await loadPins(); }
@@ -546,8 +547,8 @@ function renderTabbar() {
 function renderHeader() {
   const t = currentTopic(); const tab = S.route.tab;
   if (!t) {
-    const title = { new: '⚡ New', later: '⏰ Planned', account: 'Your account', notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar' }[tab] || '';
-    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'new' ? 'What you haven’t seen yet' : tab === 'later' ? 'Only you can see this' : tab === 'account' ? 'Profile and settings' : 'Across every topic'}</span>${tab === 'later' ? '<button class="btn primary sm" style="margin-left:auto" data-action="plan-new">+ Plan</button>' : ''}</div>`;
+    const title = { new: '⚡ New', later: '⏰ Planned', account: 'Your account', notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar', stats: '📊 Your stats' }[tab] || '';
+    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'new' ? 'What you haven’t seen yet' : tab === 'later' || tab === 'stats' ? 'Only you can see this' : tab === 'account' ? 'Profile and settings' : 'Across every topic'}</span>${tab === 'later' ? '<button class="btn primary sm" style="margin-left:auto" data-action="plan-new">+ Plan</button>' : ''}</div>`;
     return;
   }
   if (t.kind === 'dm') { $('#main-header').innerHTML = dmHeader(t); return; }
@@ -1305,7 +1306,7 @@ function searchModal() {
   const snip = (text, t) => { const i = Math.max(0, text.toLowerCase().indexOf(t.toLowerCase())); return text.slice(Math.max(0, i - 40), i + 120).replace(/\s+/g, ' '); };
   const paint = () => $$('.sr-item', m).forEach((el, i) => { el.classList.toggle('sel', i === sel); if (i === sel) el.scrollIntoView({ block: 'nearest' }); });
   const setText = (v) => { input.value = v; input.focus(); input.setSelectionRange(v.length, v.length); run(); };
-  const PAGES = [['⚡', 'New', '#/new'], ['⏰', 'Planned', '#/later'], ['📝', 'All notes', '#/notes'], ['💡', 'Ideas board', '#/ideas'], ['📅', 'Calendar', '#/calendar'], ['📌', 'Pinned', '#/pins'], ['⚙️', 'Account and settings', '#/account']];
+  const PAGES = [['⚡', 'New', '#/new'], ['⏰', 'Planned', '#/later'], ['📝', 'All notes', '#/notes'], ['💡', 'Ideas board', '#/ideas'], ['📅', 'Calendar', '#/calendar'], ['📌', 'Pinned', '#/pins'], ['📊', 'Your stats', '#/stats'], ['⚙️', 'Account and settings', '#/account']];
   const go = (href) => () => { location.hash = href; };
   const fill = (key, name) => Object.assign(() => setText(`${input.value.replace(/\S*$/, '')}${key}:${quote(name)} `), { stay: true });
   const group = (title, rows) => { if (!rows.length) return ''; return `<div class="sr-group">${title}</div>${rows.map(([act, html, meta = '']) => { items.push(act); return `<button type="button" class="sr-item" data-i="${items.length - 1}"><span class="snip">${html}</span>${meta ? `<span class="meta">${meta}</span>` : ''}</button>`; }).join('')}`; };
