@@ -14,6 +14,11 @@ contextBridge.exposeInMainWorld('loftDesktop', {
   notify: (o) => ipcRenderer.invoke('notify', o),
   onNotifyClick: (cb) => ipcRenderer.on('notify-click', (_e, tag) => cb(tag)),
   setServer: (url) => ipcRenderer.invoke('set-server', url),
+  // Calls.
+  callStart: () => ipcRenderer.invoke('call-start'),
+  callEnd: () => ipcRenderer.send('call-end'),
+  onCallPick: (cb) => ipcRenderer.on('call-pick', (_e, list) => cb(list)),
+  callPicked: (id) => ipcRenderer.send('call-picked', id),
   // Talking into a note. Only the Mac has speech recognition the app can use; elsewhere the page falls back to dictation.
   ...(process.platform === 'darwin' ? {
     voiceStart: (o) => ipcRenderer.invoke('voice-start', o),

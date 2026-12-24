@@ -288,10 +288,10 @@ const aiStatusHtml = () => {
 function connectEvents(reconnecting = false) {
   if (S.eventSource) S.eventSource.close();
   let opened = false;
-  const es = new EventSource(`/api/events?token=${encodeURIComponent(S.token)}`);
+  const es = new EventSource(`/api/events?token=${encodeURIComponent(S.token)}&session=${SESSION}`);
   S.eventSource = es;
   S.eventLastSeen = Date.now();
-  es.onopen = () => { S.eventLastSeen = Date.now(); if (opened || reconnecting) { refreshTopics(); refreshPeople(); refreshLater(); reloadView(); liveResync(); } opened = true; };
+  es.onopen = () => { S.eventLastSeen = Date.now(); if (opened || reconnecting) { refreshTopics(); refreshPeople(); refreshLater(); reloadView(); liveResync(); } opened = true; loftCalls.load(); };
   es.onmessage = (e) => { S.eventLastSeen = Date.now(); try { handleEvent(JSON.parse(e.data)); } catch (err) { console.error(err); } };
 }
 setInterval(() => { if (S.eventSource && Date.now() - S.eventLastSeen > 70_000) connectEvents(true); }, 20_000);
@@ -325,6 +325,7 @@ function handleEvent(ev) {
       if (S.messages) renderMessages(); break;
     }
     case 'streak.changed': S.streak = ev.streak; renderTeamStreak(); break;
+    case 'call.changed': case 'call.signal': case 'call.moved': loftCalls.event(ev); break;
     case 'topic.changed': refreshTopics(); break;
     case 'asks.changed': asksChanged(ev.asks); break;
     case 'later.changed': refreshLater(); break;
@@ -538,7 +539,7 @@ function renderSidebar() {
     const mark = subs.length ? `<button type="button" class="hash sub-toggle ${open ? 'open' : ''}" data-action="toggle-subs" data-id="${t.id}" aria-expanded="${open}" title="${open ? 'Hide' : 'Show'} subtopics" aria-label="${open ? 'Hide' : 'Show'} subtopics of #${esc(t.name)}"><span>#</span><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 2 8.2 6l-4 4"/></svg></button>` : '<span class="hash">#</span>';
     return `
     <a href="${topicHref(t)}" class="topic-link ${under(t) ? 'sub' : ''} ${here(t) || inside.some(here) ? 'active' : ''} ${news ? 'unread' : ''} ${t.archived ? 'archived' : ''}">
-      ${mark}<span class="tname">${esc(under(t) ? subName(t) : t.name)}</span>${t.parent_id || t.archived ? '' : `<button type="button" class="icon-btn sub-add" data-action="new-topic" data-parent="${t.id}" title="New subtopic in #${esc(t.name)}" aria-label="New subtopic">＋</button>`}${news ? `<span class="badge">${news}</span>` : ''}
+      ${mark}<span class="tname">${esc(under(t) ? subName(t) : t.name)}</span>${t.parent_id || t.archived ? '' : `<button type="button" class="icon-btn sub-add" data-action="new-topic" data-parent="${t.id}" title="New subtopic in #${esc(t.name)}" aria-label="New subtopic">＋</button>`}${[t, ...inside].map((x) => loftCalls.mark(x.id)).join('')}${news ? `<span class="badge">${news}</span>` : ''}
     </a>`; }).join('');
   renderLaterLink();
   for (const a of $$('.side-link')) a.classList.toggle('active', !S.route.topicId && a.dataset.nav === S.route.tab);
@@ -578,6 +579,7 @@ function renderHeader() {
       <span class="desc" data-action="edit-topic" title="Edit topic">${t.description ? esc(t.description) : 'Add a description'}</span>
       ${t.archived ? '<span class="chip">archived</span>' : ''}
       <span class="spacer"></span>
+      ${loftCalls.button(t)}
       <button class="btn ghost sm" data-action="summarize-hint" title="Ask your AI about this topic">✦ Ask AI</button>
       <button class="btn ghost sm" data-action="edit-topic">Edit</button>
     </div>

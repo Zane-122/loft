@@ -1528,3 +1528,32 @@ button.streak:hover { background: var(--side-hover); color: var(--side-strong, #
 .modal.streaks .streak-how:first-of-type { padding-bottom: 12px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
 .modal.streaks .actions { margin-top: 4px; }
 @media (max-width: 720px) { button.streak { min-height: 44px; padding: 4px 10px; font-size: 14px; } .ws .streak { font-size: 15.5px; } .streak-who b { font-size: 15.5px; } .dm-link .streak { font-size: 13.5px; } }
+
+/* ---------- calls */
+.call-bar, .call-btn, .call-mark, .call-ring { --call: #1f8a4c; }
+.call-btn { display: inline-flex; align-items: baseline; gap: 5px; flex: none; } .call-btn svg { align-self: center; } .call-btn svg, .call-bar .btn svg { width: 15px; height: 15px; flex: none; }
+.call-btn.live, .call-btn.live:hover, .call-ring .answer, .call-ring .answer:hover { background: var(--call); border-color: var(--call); color: #fff; }
+.call-mark { display: inline-flex; align-items: center; gap: 3px; flex: none; margin-left: auto; font-size: 12px; font-weight: 700; color: var(--side-on, #3dd68c); } .call-mark svg { width: 13px; height: 13px; } .call-mark ~ .badge { margin-left: 0; }
+.call-bar { display: flex; align-items: center; gap: 12px; padding: 7px 20px; border-bottom: 1px solid var(--line); background: var(--ok-bg); font-size: 13.5px; }
+.call-bar[hidden], .call-stage[hidden], .call-ring[hidden] { display: none; }
+.call-live { width: 26px; height: 26px; border-radius: 50%; background: var(--call); color: #fff; display: grid; place-items: center; flex: none; } .call-live svg { width: 14px; height: 14px; }
+.call-place { display: flex; align-items: baseline; gap: 8px; min-width: 0; color: var(--text); text-decoration: none; white-space: nowrap; } .call-place b { overflow: hidden; text-overflow: ellipsis; } .call-time { color: var(--muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; }
+.call-people { display: flex; gap: 7px; min-width: 0; padding: 3px; } .call-who { position: relative; flex: none; border-radius: 9px; transition: box-shadow .12s; } .call-who.talking { box-shadow: 0 0 0 2.5px #2fb86a; } .call-who.away { opacity: .45; }
+.call-who .avatar { width: 26px; height: 26px; border-radius: 8px; font-size: 12px; } .call-who i { position: absolute; right: -5px; bottom: -4px; width: 15px; height: 15px; border-radius: 50%; background: var(--danger); color: #fff; display: grid; place-items: center; } .call-who i svg { width: 10px; height: 10px; }
+.call-buttons { display: flex; gap: 6px; margin-left: auto; flex: none; } .call-bar .btn { display: inline-flex; align-items: center; gap: 6px; } .call-bar .btn:disabled { opacity: .5; cursor: default; }
+.call-bar .btn.muted { background: var(--danger-soft); border-color: transparent; color: var(--danger-text); } .call-bar .btn.sharing { background: var(--ok-soft); border-color: transparent; color: var(--ok-text); }
+.call-bar .btn.leave { background: #d13438; border-color: #d13438; color: #fff; } .call-bar .btn.leave svg { transform: rotate(135deg); }
+.call-why { margin: 0; line-height: 1.5; }
+.call-stage { position: relative; flex: none; height: min(46vh, 520px); background: #0c0c10; border-bottom: 1px solid var(--line); display: grid; place-items: center; overflow: hidden; }
+.call-stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; } .call-wait { color: #b9b9c4; margin: 0; font-size: 13.5px; } .call-stage.on .call-wait { display: none; }
+.call-cap { position: absolute; left: 10px; right: 10px; bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 10px; color: #fff; font-size: 13px; pointer-events: none; } .call-cap > * { pointer-events: auto; background: rgba(12, 12, 16, .78); color: #fff; border: 0; border-radius: 8px; padding: 5px 10px; } .call-cap .btn { display: inline-flex; align-items: center; gap: 6px; } .call-cap .btn:hover { background: rgba(50, 50, 60, .95); } .call-cap svg { width: 14px; height: 14px; }
+.call-stage.big { position: fixed; inset: 0; height: auto; z-index: 48; border: 0; } .call-stage.big .call-cap { left: 16px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); }
+.call-ring { position: fixed; z-index: 58; top: calc(14px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); display: flex; align-items: center; gap: 12px; padding: 12px 14px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); animation: popin .16s ease; }
+.ring-text { display: grid; min-width: 0; line-height: 1.3; margin-right: 10px; } .ring-text b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ring-text small { color: var(--muted); font-size: 13px; } .call-ring .answer { display: inline-flex; align-items: center; gap: 6px; } .call-ring .answer svg { width: 15px; height: 15px; }
+.pick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; } .pick-grid button { border: 1px solid var(--line); background: var(--bg-soft); border-radius: 10px; padding: 7px; display: grid; gap: 6px; color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; min-width: 0; } .pick-grid button:hover, .pick-grid button:focus-visible { border-color: var(--accent); } .pick-grid img { width: 100%; height: 92px; object-fit: contain; } .pick-grid span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1080px) { .call-bar .btn span { display: none; } .call-bar .btn.primary span { display: inline; } }
+@media (max-width: 720px) {
+  .call-btn { min-height: 40px; min-width: 44px; justify-content: center; align-items: center; } .call-btn .call-word { display: none; } .call-btn svg { width: 19px; height: 19px; }
+  .call-bar { padding: 6px 10px; gap: 9px; } .call-place { display: grid; gap: 0; line-height: 1.25; flex: 1; } .call-people { flex-shrink: 1; overflow: hidden; } .call-buttons { gap: 7px; } .call-bar .btn { min-width: 44px; min-height: 40px; justify-content: center; } .call-bar .btn svg { width: 19px; height: 19px; }
+  .call-stage { height: 34vh; } .call-ring { width: calc(100vw - 20px); } .ring-text { flex: 1; margin-right: 0; } .call-ring .btn { min-height: 44px; } .call-ring .avatar { flex: none; }
+}

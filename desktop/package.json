@@ -28,6 +28,7 @@
       "updater.js",
       "claude-runner.js",
       "voice.js",
+      "calls.js",
       "preload.js",
       "setup.html",
       "setup.js",
@@ -46,7 +47,7 @@
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.inherit.plist",
       "extendInfo": {
-        "NSMicrophoneUsageDescription": "Loft listens while you talk into a note, and writes down what you say."
+        "NSMicrophoneUsageDescription": "Loft uses the microphone in calls, and to write down what you say when you talk into a note."
       },
       "extraResources": [
         {

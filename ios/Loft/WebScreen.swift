@@ -159,6 +159,12 @@ struct WebView: UIViewRepresentable {
             DispatchQueue.main.async { self.model.failure = error.localizedDescription }
         }
 
+        // Calls use the microphone. iOS itself has already asked for it, so don't ask a second time. The camera is never used.
+        @available(iOS 15.0, *)
+        func webView(_ web: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType, decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+            decisionHandler(type == .microphone && frame.isMainFrame && origin.host == server.host ? .grant : .deny)
+        }
+
         // Native versions of alert(), confirm() and prompt(), which the web app uses.
         private func top() -> UIViewController? {
             let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
