@@ -1,12 +1,13 @@
 // Loft server: zero-dependency (Node >= 22.13, uses built-in node:sqlite).
 // Serves the web app, a JSON API, a live event stream (SSE), and the downloadable MCP server.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createMcp, MAP_PROMPT, organizePrompt } from './mcp/core.js';
+import { createMcp, MAP_PROMPT, organizePrompt, dmPrompt } from './mcp/core.js';
 import { markdownToPdf } from './pdf.js';
 import { createApns } from './push.js';
 import { applyOp, framePage, liveProblem, LIVE_CSP, LIVE_MAX } from './live.js';
@@ -283,6 +284,30 @@ CREATE TABLE IF NOT EXISTS poll_votes (
   PRIMARY KEY (message_id, user_id, option)
 );`);
 
+// Subtopics (a topic inside a topic, one level deep, named "product/bugs") and direct messages. A DM is a row in topics too, so
+// everything a chat can do works there, but with kind 'dm' and a list of the people in it. "agent" = it is a chat with your own AI.
+for (const [col, type] of [['parent_id', 'INTEGER REFERENCES topics(id)'], ['kind', "TEXT NOT NULL DEFAULT 'topic'"], ['agent', 'TEXT']]) if (!hasColumn('topics', col)) db.exec(`ALTER TABLE topics ADD COLUMN ${col} ${type}`);
+if (!hasColumn('messages', 'shared')) db.exec('ALTER TABLE messages ADD COLUMN shared TEXT'); // a direct message someone added to a topic, as it was (JSON)
+db.exec(`CREATE TABLE IF NOT EXISTS topic_members (
+  topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (topic_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_members_user ON topic_members(user_id);
+CREATE TABLE IF NOT EXISTS agent_asks (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  parent_id INTEGER,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  state TEXT NOT NULL DEFAULT 'waiting',
+  origin TEXT,
+  claimed_at INTEGER,
+  claim_key TEXT,
+  tries INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  created_at INTEGER NOT NULL
+);`);
+
 const now = () => Date.now();
 const q = (sql) => db.prepare(sql);
 
@@ -353,13 +378,58 @@ function slugTopic(name) {
   return s;
 }
 
-function resolveTopic(ref, { optional = false } = {}) {
+// ---- Who can see what. Topics are for everyone. A direct message is only for the people in it, and their AIs don't see it either,
+// except one that was asked something in that very DM (it gets a key for just that one, see tempKey).
+const viewer = new AsyncLocalStorage(); // who is asking right now: { id, ai, dm }. Empty = the server itself (timers).
+const dmMembers = new Map(); // DM id -> the people in it. They never change.
+function membersOf(topicId) { // null = a topic, open to everyone
+  if (dmMembers.has(topicId)) return dmMembers.get(topicId);
+  const t = q('SELECT kind FROM topics WHERE id = ?').get(topicId);
+  if (t && t.kind === 'topic') return null;
+  const ids = t ? q('SELECT user_id FROM topic_members WHERE topic_id = ?').all(topicId).map((r) => r.user_id) : [];
+  if (ids.length) dmMembers.set(topicId, ids);
+  return ids;
+}
+function canSee(topicId) {
+  const people = membersOf(topicId), v = viewer.getStore();
+  return !people || !v || (people.includes(v.id) && (!v.ai || v.dm === topicId));
+}
+// For lists: topics, plus the DMs of whoever is asking. Needs the topics table as "t".
+function seenSql() {
+  const v = viewer.getStore(), ids = v ? q('SELECT topic_id FROM topic_members WHERE user_id = ?').all(v.id).map((r) => r.topic_id).filter(canSee) : [];
+  return `(t.kind = 'topic'${ids.length ? ` OR t.id IN (${ids.join(',')})` : ''})`;
+}
+
+// Only finds topics, unless the caller says a DM is fine there too ("dm"). Notes, ideas and events never go in a DM.
+function resolveTopic(ref, { optional = false, dm = false } = {}) {
   if (ref == null || ref === '') { if (optional) return null; fail(400, 'topic is required'); }
   const s = String(ref).trim().replace(/^#/, '');
   let t = /^\d+$/.test(s) ? q('SELECT * FROM topics WHERE id = ?').get(Number(s)) : null;
   if (!t) t = q('SELECT * FROM topics WHERE name = ? COLLATE NOCASE').get(s);
-  if (!t) fail(404, `Topic not found: ${ref}`);
+  if (!t && !s.includes('/')) { // "bugs" is enough for #product/bugs when there is only one
+    const subs = q("SELECT * FROM topics WHERE parent_id IS NOT NULL AND substr(name, instr(name, '/') + 1) = ? COLLATE NOCASE").all(s);
+    if (subs.length === 1) t = subs[0];
+  }
+  if (!t || (t.kind !== 'topic' && !(dm && canSee(t.id)))) fail(404, `Topic not found: ${ref}`);
   return t;
+}
+const withSubtopics = (t) => [t.id, ...q('SELECT id FROM topics WHERE parent_id = ?').all(t.id).map((r) => r.id)].join(',');
+// The name a topic gets: its own part, and "parent/" in front when it goes inside another one.
+function topicPlace(body, cur = null) {
+  let parent = body.parent !== undefined ? resolveTopic(body.parent, { optional: true }) : cur && cur.parent_id ? topicOut(cur.parent_id) : null;
+  let own = body.name != null ? String(body.name).trim().replace(/^#/, '') : cur.name.split('/').pop();
+  if (!parent && own.includes('/')) {
+    const [a, ...rest] = own.split('/');
+    parent = q("SELECT * FROM topics WHERE name = ? COLLATE NOCASE AND kind = 'topic'").get(slugTopic(a)) || fail(404, `There is no #${slugTopic(a)} to put this in`);
+    own = rest.join('');
+  }
+  const kids = cur && parent && q('SELECT 1 FROM topics WHERE parent_id = ?').get(cur.id);
+  if (parent && cur && parent.id === cur.id) fail(400, 'A topic can’t go inside itself');
+  if (parent && parent.parent_id) fail(400, `#${parent.name} is already a subtopic, so nothing can go inside it`);
+  if (kids) fail(400, `#${cur.name} has subtopics of its own, so it can’t go inside another topic`);
+  const name = `${parent ? `${parent.name}/` : ''}${slugTopic(own)}`, clash = q('SELECT id FROM topics WHERE name = ? COLLATE NOCASE').get(name);
+  if (clash && clash.id !== (cur && cur.id)) fail(409, `#${name} already exists`);
+  return { name, parentId: parent ? parent.id : null };
 }
 
 function parseSince(v) {
@@ -376,7 +446,9 @@ const publicUser = (u) => u && { id: u.id, name: u.name, color: u.color, photo: 
 const MSG_SELECT = `SELECT m.*, u.name AS user_name, u.color AS user_color, t.name AS topic_name
   FROM messages m JOIN users u ON u.id = m.user_id JOIN topics t ON t.id = m.topic_id`;
 
+// Everything anyone reads of a message goes through here, so this is also the last stop for one that isn't theirs to see.
 function hydrateMessages(rows) {
+  rows = rows.filter((r) => canSee(r.topic_id));
   if (!rows.length) return [];
   const ids = rows.map((r) => r.id);
   const ph = ids.map(() => '?').join(',');
@@ -402,6 +474,11 @@ function hydrateMessages(rows) {
     if (!repliers.has(x.parent_id)) repliers.set(x.parent_id, []);
     repliers.get(x.parent_id).push({ id: x.id, name: x.name, color: x.color });
   }
+  const sharedOut = (json) => {
+    if (!json) return null;
+    const { user_id: id, ...x } = JSON.parse(json), u = q('SELECT id, name, color FROM users WHERE id = ?').get(id);
+    return { ...x, user: u || { id, name: 'Someone', color: '#999' } };
+  };
   return rows.map((r) => {
     const reactions = [];
     for (const x of reacts.filter((x) => x.message_id === r.id)) {
@@ -417,15 +494,15 @@ function hydrateMessages(rows) {
       created_at: r.created_at, edited_at: r.edited_at,
       reply_count: rep ? rep.c : 0, last_reply_at: rep ? rep.last : null, reply_users: (repliers.get(r.id) || []).slice(0, 5), reactions,
       attachments: files.filter((f) => f.message_id === r.id).map(fileOut),
-      poll: pollOut(polls.get(r.id)) || null, live: lives.get(r.id) || null,
+      poll: pollOut(polls.get(r.id)) || null, live: lives.get(r.id) || null, shared: sharedOut(r.shared),
     };
   });
 }
 const getMessage = (id) => {
   const row = q(`${MSG_SELECT} WHERE m.id = ?`).get(Number(id));
-  if (!row) fail(404, `Message not found: ${id}`);
-  return hydrateMessages([row])[0];
+  return (row && hydrateMessages([row])[0]) || fail(404, `Message not found: ${id}`);
 };
+const messageText = (m) => [m.body, m.shared && m.shared.body].filter(Boolean).join('\n\n');
 
 const NOTE_SELECT = `SELECT n.*, t.name AS topic_name, cu.name AS created_by_name, uu.name AS updated_by_name
   FROM notes n LEFT JOIN topics t ON t.id = n.topic_id LEFT JOIN users cu ON cu.id = n.created_by LEFT JOIN users uu ON uu.id = n.updated_by`;
@@ -464,7 +541,7 @@ const getIdea = (id) => {
 };
 
 function topicRows(userId) {
-  return q(`SELECT t.*,
+  const rows = q(`SELECT t.*,
     (SELECT COUNT(*) FROM messages m WHERE m.topic_id = t.id AND m.parent_id IS NULL) AS message_count,
     (SELECT MAX(created_at) FROM messages m WHERE m.topic_id = t.id) AS last_activity,
     (SELECT COUNT(*) FROM messages m WHERE m.topic_id = t.id AND m.parent_id IS NULL AND m.user_id != ?
@@ -472,8 +549,24 @@ function topicRows(userId) {
     (SELECT COUNT(*) FROM notes n WHERE n.topic_id = t.id) AS note_count,
     (SELECT COUNT(*) FROM ideas i WHERE i.topic_id = t.id AND i.status NOT IN ('done','parked')) AS open_ideas,
     (SELECT COUNT(*) FROM cal_events e WHERE e.topic_id = t.id AND e.end_at >= ? AND e.start_at < ?) AS upcoming_events
-    FROM topics t ORDER BY t.archived, t.name`).all(userId, userId, now(), now() + 7 * 86_400_000)
+    FROM topics t WHERE t.kind = 'topic' ORDER BY t.archived, t.name`).all(userId, userId, now(), now() + 7 * 86_400_000)
     .map((t) => ({ ...t, archived: !!t.archived }));
+  return rows.filter((t) => !t.parent_id).flatMap((t) => [t, ...rows.filter((x) => x.parent_id === t.id)]); // subtopics right under their topic
+}
+// This person's DMs. "user_id" is the other person; with your own AI there is none, and there its answers are what you can miss.
+function dmRows(userId) {
+  return q(`SELECT t.id, t.name, t.kind, t.agent, (SELECT o.user_id FROM topic_members o WHERE o.topic_id = t.id AND o.user_id != me.user_id) AS user_id,
+    (SELECT MAX(created_at) FROM messages m WHERE m.topic_id = t.id) AS last_activity,
+    (SELECT COALESCE(MAX(last_read_id), 0) FROM reads r WHERE r.user_id = me.user_id AND r.topic_id = t.id) AS last_read_id,
+    (SELECT COUNT(*) FROM messages m WHERE m.topic_id = t.id AND m.parent_id IS NULL AND (m.user_id != me.user_id OR (t.agent IS NOT NULL AND m.agent IS NOT NULL))
+       AND m.id > COALESCE((SELECT last_read_id FROM reads r WHERE r.user_id = me.user_id AND r.topic_id = t.id), 0)) AS unread
+    FROM topics t JOIN topic_members me ON me.topic_id = t.id AND me.user_id = ? WHERE t.kind = 'dm' ORDER BY t.id`).all(userId);
+}
+// "in #product", or for a DM what it is to this person.
+function placeFor(m, userId) {
+  if (!membersOf(m.topic_id)) return `in #${m.topic_name}`;
+  const d = dmRows(userId).find((x) => x.id === m.topic_id), other = d && d.user_id && q('SELECT name FROM users WHERE id = ?').get(d.user_id);
+  return other ? `in your messages with ${other.name}` : `in your chat with ${PLAN_AGENTS[d && d.agent] || 'your AI'}`;
 }
 const topicOut = (id) => {
   const t = q('SELECT * FROM topics WHERE id = ?').get(id);
@@ -482,9 +575,13 @@ const topicOut = (id) => {
 
 // ---------------------------------------------------------------- live events (SSE)
 const clients = new Set();
+// Goes to everyone, except what belongs to a DM: that only goes to the people in it.
 function broadcast(type, data) {
+  const topicId = data.message?.topic_id ?? data.topic?.id ?? data.topic_id ?? null;
+  if (topicId == null && /^(message|live|typing)/.test(type) && type !== 'messages.cleared') throw new Error(`${type} was sent without its topic`);
+  const people = topicId == null ? null : membersOf(topicId);
   const payload = `data: ${JSON.stringify({ type, ...data })}\n\n`;
-  for (const c of clients) c.res.write(payload);
+  for (const c of clients) if (!people || people.includes(c.userId)) c.res.write(payload);
 }
 // Only this person's own windows and devices (reminders and scheduled messages are private).
 function sendToUser(userId, type, data = {}) {
@@ -614,12 +711,12 @@ function wasHere(user) {
 route('POST', '/api/me/here', ({ user, viaAi }) => { if (!viaAi) wasHere(user); return { ok: true }; });
 // Keys for one job of the person's own AI. They stop working after ten minutes.
 // A catch-up can only read. A scheduled task ("run") can do what the AI normally can, except set up or change schedules.
-// Organizing a note ("note") can read, and change only that one note.
-const tempKeys = new Map(); // key -> { token, until, run, note, version }
-function tempKey(user, { run = false, note = null } = {}) {
+// Organizing a note ("note") can read, and change only that one note. An answer in a DM ("dm") can do what the AI normally can, and see that one DM.
+const tempKeys = new Map(); // key -> { token, until, run, note, dm, version }
+function tempKey(user, { run = false, note = null, dm = null } = {}) {
   for (const [k, r] of tempKeys) if (r.until < now()) tempKeys.delete(k);
-  const key = `${run ? 'run' : note ? 'note' : 'read'}_${crypto.randomBytes(24).toString('base64url')}`;
-  tempKeys.set(key, { token: user.token, until: now() + 10 * 60_000, run, note, version: null }); // tied to the sign-in key, so replacing that ends this too
+  const key = `${run ? 'run' : note ? 'note' : dm ? 'dm' : 'read'}_${crypto.randomBytes(24).toString('base64url')}`;
+  tempKeys.set(key, { token: user.token, until: now() + 10 * 60_000, run, note, dm, version: null }); // tied to the sign-in key, so replacing that ends this too
   return key;
 }
 route('POST', '/api/catchup', ({ user, viaAi }) => {
@@ -651,26 +748,28 @@ route('PUT', '/api/me/status', ({ user, body, viaAi }) => {
 route('GET', '/api/users', () => ({ users: q('SELECT * FROM users ORDER BY name').all().map(publicUser), online: onlineIds() }));
 
 // Topics
-route('GET', '/api/topics', ({ user }) => ({ topics: topicRows(user.id) }));
+route('GET', '/api/topics', ({ user, viaAi }) => ({ topics: topicRows(user.id), ...(viaAi ? {} : { dms: dmRows(user.id), asks: asksFor(user.id) }) }));
 route('POST', '/api/topics', ({ user, body }) => {
-  const name = slugTopic(body.name);
-  if (q('SELECT 1 FROM topics WHERE name = ? COLLATE NOCASE').get(name)) fail(409, `#${name} already exists`);
+  const { name, parentId } = topicPlace({ ...body, name: str(body.name, 90, 'name', { required: true }) });
   const description = str(body.description, 300, 'description') || '';
-  const id = q('INSERT INTO topics (name, description, created_by, created_at) VALUES (?, ?, ?, ?)').run(name, description, user.id, now()).lastInsertRowid;
+  const id = q('INSERT INTO topics (name, description, parent_id, created_by, created_at) VALUES (?, ?, ?, ?, ?)').run(name, description, parentId, user.id, now()).lastInsertRowid;
   const topic = topicOut(id);
   broadcast('topic.changed', { topic });
   return { topic };
 });
 route('PATCH', '/api/topics/:topic', ({ params, body }) => {
   const t = resolveTopic(params.topic);
-  if (body.name != null) {
-    const name = slugTopic(body.name);
-    const clash = q('SELECT id FROM topics WHERE name = ? COLLATE NOCASE').get(name);
-    if (clash && clash.id !== t.id) fail(409, `#${name} already exists`);
-    q('UPDATE topics SET name = ? WHERE id = ?').run(name, t.id);
+  const place = body.name != null || body.parent !== undefined ? topicPlace(body, t) : null;
+  const description = body.description != null ? str(body.description, 300, 'description') : t.description;
+  if (place) {
+    q('UPDATE topics SET name = ?, parent_id = ? WHERE id = ?').run(place.name, place.parentId, t.id);
+    q('UPDATE topics SET name = ? || substr(name, ?) WHERE parent_id = ?').run(place.name, t.name.length + 1, t.id); // its subtopics carry its name
   }
-  if (body.description != null) q('UPDATE topics SET description = ? WHERE id = ?').run(str(body.description, 300, 'description'), t.id);
-  if (body.archived != null) q('UPDATE topics SET archived = ? WHERE id = ?').run(body.archived ? 1 : 0, t.id);
+  q('UPDATE topics SET description = ? WHERE id = ?').run(description, t.id);
+  if (body.archived != null && !!body.archived !== !!t.archived) {
+    q('UPDATE topics SET archived = ? WHERE id = ? OR parent_id = ?').run(body.archived ? 1 : 0, t.id, t.id); // subtopics go along with it
+    if (!body.archived) q('UPDATE topics SET archived = 0 WHERE id = (SELECT parent_id FROM topics WHERE id = ?)').run(t.id); // and one can't show without its topic
+  }
   const topic = topicOut(t.id);
   broadcast('topic.changed', { topic });
   return { topic };
@@ -678,7 +777,7 @@ route('PATCH', '/api/topics/:topic', ({ params, body }) => {
 
 // Messages
 route('GET', '/api/topics/:topic/messages', ({ params, query }) => {
-  const t = resolveTopic(params.topic);
+  const t = resolveTopic(params.topic, { dm: true });
   const limit = Math.min(Math.max(Number(query.get('limit')) || 100, 1), 500);
   const before = Number(query.get('before')) || null;
   const since = parseSince(query.get('since'));
@@ -712,9 +811,9 @@ function checkMessage({ user, topic, parentRef, attachmentIds }) {
   }
   return { attach, parentId };
 }
-function createMessage({ user, topic, parentId, text, urgent, attach, viaAi, agent, poll, live }) {
-  const id = q('INSERT INTO messages (topic_id, parent_id, user_id, body, via_ai, agent, urgent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(topic.id, parentId, user.id, text, viaAi ? 1 : 0, agent, urgent ? 1 : 0, now()).lastInsertRowid;
+function createMessage({ user, topic, parentId, text, urgent, attach, viaAi, agent, poll, live, shared, origin }) {
+  const id = q('INSERT INTO messages (topic_id, parent_id, user_id, body, via_ai, agent, urgent, shared, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(topic.id, parentId, user.id, text, viaAi ? 1 : 0, agent, urgent ? 1 : 0, shared ? JSON.stringify(shared) : null, now()).lastInsertRowid;
   for (const f of attach) q('UPDATE files SET message_id = ? WHERE id = ?').run(id, f.id);
   if (poll) q('INSERT INTO polls (message_id, options, multi) VALUES (?, ?, ?)').run(id, JSON.stringify(poll.options), poll.multi ? 1 : 0);
   if (live) q('INSERT INTO live_messages (message_id, key, title, html, height, state) VALUES (?, ?, ?, ?, ?, ?)').run(id, crypto.randomBytes(24).toString('base64url'), live.title, live.html, live.height, JSON.stringify(live.state));
@@ -722,6 +821,7 @@ function createMessage({ user, topic, parentId, text, urgent, attach, viaAi, age
   broadcast('message.created', { message });
   if (parentId) broadcast('message.updated', { message: getMessage(parentId) });
   pushForMessage(message).catch((e) => console.error('[push]', e.message));
+  if (topic.agent && !viaAi) askAgentIn(message, origin);
   return message;
 }
 const attachmentIdsOf = (body) => Array.isArray(body.attachment_ids) ? [...new Set(body.attachment_ids.map(Number))].slice(0, 10) : [];
@@ -735,14 +835,14 @@ function pollFrom(p) {
   if (new Set(options.map((o) => o.toLowerCase())).size !== options.length) fail(400, 'Two poll options are the same');
   return { options, multi: p.multi === true };
 }
-route('POST', '/api/topics/:topic/messages', ({ req, params, user, body, viaAi }) => {
-  const topic = resolveTopic(params.topic);
+route('POST', '/api/topics/:topic/messages', ({ req, params, user, body, viaAi, origin }) => {
+  const topic = resolveTopic(params.topic, { dm: true });
   const { attach, parentId } = checkMessage({ user, topic, parentRef: body.parent_id, attachmentIds: attachmentIdsOf(body) });
   const poll = pollFrom(body.poll);
   const live = liveFrom(body.live, viaAi);
   if (live && poll) fail(400, 'A living message cannot also be a poll');
   const text = str(body.body, 10000, 'body', { required: !live && (!attach.length || !!poll) }) || (live ? live.title : '');
-  return { message: createMessage({ user, topic, parentId, text, urgent: body.urgent === true, attach, viaAi, agent: agentOf(req, viaAi), poll, live }) };
+  return { message: createMessage({ user, topic, parentId, text, urgent: body.urgent === true, attach, viaAi, agent: agentOf(req, viaAi), poll, live, origin }) };
 });
 route('POST', '/api/messages/:id/vote', ({ params, user, body, viaAi }) => {
   if (viaAi) fail(403, 'Only people can vote in a poll');
@@ -787,10 +887,10 @@ function liveFrom(l, viaAi) {
   if (!viaAi) fail(403, 'Only an AI can make a living message');
   return { title: str(l.title, 120, 'title', { required: true }), html: liveCode(l.html), height: liveHeight(l.height), state: liveValues(l.state) };
 }
-const liveRow = (id) => q('SELECT * FROM live_messages WHERE message_id = ?').get(Number(id)) || fail(404, 'That message is not a living message');
+const liveRow = (id) => q('SELECT * FROM live_messages WHERE message_id = ?').get(getMessage(id).id) || fail(404, 'That message is not a living message');
 const liveState = (l) => ({ seq: l.seq, state: JSON.parse(l.state), everyone: q(`SELECT p.mine, u.id, u.name, u.color FROM live_people p JOIN users u ON u.id = p.user_id WHERE p.message_id = ? ORDER BY u.name`)
   .all(l.message_id).map((p) => ({ id: p.id, name: p.name, color: p.color, mine: JSON.parse(p.mine) })) });
-function liveChanged(id) { const l = liveRow(id), out = { id: l.message_id, ...liveState(l) }; broadcast('live.changed', out); return out; }
+function liveChanged(id) { const l = liveRow(id), out = { id: l.message_id, topic_id: getMessage(id).topic_id, ...liveState(l) }; broadcast('live.changed', out); return out; }
 route('GET', '/api/messages/:id/live', ({ params, query }) => {
   const l = liveRow(params.id);
   return { id: l.message_id, title: l.title, height: l.height, v: l.v, ...liveState(l), ...(query.get('html') ? { html: l.html } : {}) };
@@ -830,7 +930,7 @@ route('PATCH', '/api/messages/:id/live', ({ params, user, body, viaAi }) => {
 // The cards this person's own AI made lately, so it can change one instead of making it twice.
 route('GET', '/api/me/live', ({ user }) => ({
   cards: q(`SELECT m.id, l.title, t.name topic_name, m.created_at FROM live_messages l JOIN messages m ON m.id = l.message_id JOIN topics t ON t.id = m.topic_id
-    WHERE m.user_id = ? AND m.created_at > ? ORDER BY m.id DESC LIMIT 12`).all(user.id, now() - 30 * 86_400_000),
+    WHERE m.user_id = ? AND m.created_at > ? AND ${seenSql()} ORDER BY m.id DESC LIMIT 12`).all(user.id, now() - 30 * 86_400_000),
 }));
 
 // ---- Later: private reminders, and messages waiting to be sent ----
@@ -850,8 +950,8 @@ const schedOut = (r) => {
 function laterFor(user) {
   const rows = q('SELECT * FROM reminders WHERE user_id = ? ORDER BY remind_at, id').all(user.id);
   const msgs = new Map(rows.length ? hydrateMessages(q(`${MSG_SELECT} WHERE m.id IN (${rows.map(() => '?').join(',')})`).all(...rows.map((r) => r.message_id))).map((m) => [m.id, m]) : []);
-  const reminders = rows.map((r) => ({ id: r.id, remind_at: r.remind_at, due: !!r.fired, message: msgs.get(r.message_id) }));
-  return { reminders, scheduled: q('SELECT * FROM scheduled WHERE user_id = ? ORDER BY send_at, id').all(user.id).map(schedOut), due: reminders.filter((r) => r.due).length,
+  const reminders = rows.filter((r) => msgs.has(r.message_id)).map((r) => ({ id: r.id, remind_at: r.remind_at, due: !!r.fired, message: msgs.get(r.message_id) }));
+  return { reminders, scheduled: q('SELECT * FROM scheduled WHERE user_id = ? ORDER BY send_at, id').all(user.id).filter((r) => canSee(r.topic_id)).map(schedOut), due: reminders.filter((r) => r.due).length,
     schedules: q('SELECT * FROM schedules WHERE user_id = ? ORDER BY next_at IS NULL, next_at, id').all(user.id).map(planOut),
     talks: q("SELECT id, note_id FROM note_talks WHERE COALESCE(ai_user, user_id) = ? AND state = 'waiting' ORDER BY id").all(user.id) };
 }
@@ -869,9 +969,12 @@ route('DELETE', '/api/reminders/:id', ({ params, user }) => {
   sendToUser(user.id, 'later.changed');
   return { ok: true };
 });
-const mySched = (id, user) => q('SELECT * FROM scheduled WHERE id = ? AND user_id = ?').get(Number(id), user.id) || fail(404, 'Scheduled message not found');
+const mySched = (id, user) => {
+  const r = q('SELECT * FROM scheduled WHERE id = ? AND user_id = ?').get(Number(id), user.id);
+  return r && canSee(r.topic_id) ? r : fail(404, 'Scheduled message not found');
+};
 route('POST', '/api/topics/:topic/schedule', ({ req, params, user, body, viaAi }) => {
-  const topic = resolveTopic(params.topic);
+  const topic = resolveTopic(params.topic, { dm: true });
   const ids = attachmentIdsOf(body);
   const { parentId } = checkMessage({ user, topic, parentRef: body.parent_id, attachmentIds: ids });
   const text = str(body.body, 10000, 'body', { required: !ids.length }) || '';
@@ -1074,12 +1177,12 @@ function runLater() {
     const message = getMessage(r.message_id);
     sendToUser(r.user_id, 'reminder.due', { reminder: { id: r.id, message } });
     if (apns.configured) pushTo(r.user_id, {
-      aps: { alert: { title: '⏰ Reminder', subtitle: `${message.agent ? `${message.user.name}'s ${message.agent}` : message.user.name} in #${message.topic_name}`, body: pushText(message.body).slice(0, 160) || 'A message you saved for later' }, sound: 'default', 'thread-id': 'reminders' },
+      aps: { alert: { title: '⏰ Reminder', subtitle: `${message.agent ? `${message.user.name}'s ${message.agent}` : message.user.name} ${placeFor(message, r.user_id)}`, body: pushText(messageText(message)).slice(0, 160) || 'A message you saved for later' }, sound: 'default', 'thread-id': 'reminders' },
       url: `#/m/${message.id}`,
     }).catch((e) => console.error('[push]', e.message));
   }
 }
-setInterval(() => { for (const run of [runLater, runSchedules, runTalks]) try { run(); } catch (e) { console.error('[later]', e); } }, 5000).unref();
+setInterval(() => { for (const run of [runLater, runSchedules, runTalks, runAsks]) try { run(); } catch (e) { console.error('[later]', e); } }, 5000).unref();
 
 route('GET', '/api/messages/:id', ({ params }) => ({ message: getMessage(params.id) }));
 route('GET', '/api/messages/:id/thread', ({ params }) => {
@@ -1127,12 +1230,107 @@ route('POST', '/api/messages/:id/reactions', ({ req, params, user, body, viaAi }
   return { message };
 });
 route('POST', '/api/topics/:topic/read', ({ params, user, body }) => {
-  const t = resolveTopic(params.topic);
+  const t = resolveTopic(params.topic, { dm: true });
   const last = Number(body.last_id) || q('SELECT COALESCE(MAX(id),0) m FROM messages WHERE topic_id = ?').get(t.id).m;
   q(`INSERT INTO reads (user_id, topic_id, last_read_id) VALUES (?, ?, ?)
      ON CONFLICT(user_id, topic_id) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`).run(user.id, t.id, last);
   return { ok: true };
 });
+// ---- Direct messages ----
+// With a teammate, or with your own Claude or Chat. Opening one makes it; nobody hears about it until something is written.
+route('POST', '/api/dms', ({ user, body, viaAi }) => {
+  notAi(viaAi);
+  const agent = body.agent != null ? (Object.hasOwn(PLAN_AGENTS, body.agent) ? body.agent : fail(400, 'agent must be claude or chat')) : null;
+  const other = agent ? null : q('SELECT id FROM users WHERE id = ?').get(Number(body.user)) || fail(404, 'There is no such person here');
+  if (other && other.id === user.id) fail(400, 'You can’t write to yourself here');
+  const people = other ? [user.id, other.id].sort((a, b) => a - b) : [user.id];
+  const name = `dm:${people.join(':')}${agent ? `:${agent}` : ''}`; // no topic can be called this
+  if (!q('SELECT 1 FROM topics WHERE name = ?').get(name)) {
+    db.exec('BEGIN');
+    try {
+      const id = q("INSERT INTO topics (name, kind, agent, created_by, created_at) VALUES (?, 'dm', ?, ?, ?)").run(name, agent, user.id, now()).lastInsertRowid;
+      for (const p of people) q('INSERT INTO topic_members (topic_id, user_id) VALUES (?, ?)').run(id, p);
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+  }
+  return { dm: dmRows(user.id).find((d) => d.name === name) };
+});
+// Adds one direct message to a topic or subtopic, as it was: who wrote it, when, and its files, card or poll. The original stays private.
+route('POST', '/api/messages/:id/share', ({ params, user, body, viaAi }) => {
+  notAi(viaAi);
+  const m = getMessage(params.id), topic = resolveTopic(body.topic), text = str(body.comment, 10000, 'comment') || '';
+  if (!membersOf(m.topic_id)) fail(400, 'Only a direct message can be added to a topic');
+  const attach = q('SELECT * FROM files WHERE message_id = ? ORDER BY id').all(m.id).filter((f) => fs.existsSync(filePath(f))).map((f) => {
+    const copy = { ...f, key: crypto.randomBytes(18).toString('base64url') };
+    fs.copyFileSync(filePath(f), filePath(copy));
+    return { id: q('INSERT INTO files (key, filename, size, pages, mime, w, h, text, created_by, via_ai, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(copy.key, f.filename, f.size, f.pages, f.mime, f.w, f.h, f.text, user.id, f.via_ai, now()).lastInsertRowid };
+  });
+  const card = m.live && liveRow(m.id);
+  return { message: createMessage({ user, topic, parentId: null, text, urgent: false, attach, viaAi: false, agent: null,
+    poll: m.poll && { options: m.poll.options.map((o) => o.text), multi: m.poll.multi }, live: card && { title: card.title, html: card.html, height: card.height, state: JSON.parse(card.state) },
+    shared: { user_id: m.user.id, agent: m.agent, via_ai: m.via_ai, body: m.body, created_at: m.created_at, topic_id: m.topic_id, message_id: m.id } }) };
+});
+// What you write to your own AI waits until the Loft desktop app on your computer picks it up, because that is where the AI is signed in.
+// Everything waiting in one conversation (the chat itself, or one thread) gets one answer.
+const asksFor = (userId) => q(`SELECT topic_id, parent_id, SUM(state = 'waiting') AS waiting, SUM(state = 'working') AS working, MAX(CASE WHEN state = 'failed' THEN error END) AS error
+  FROM agent_asks WHERE user_id = ? GROUP BY topic_id, parent_id`).all(userId);
+const asksChanged = (userId) => sendToUser(userId, 'asks.changed', { asks: asksFor(userId) });
+function askAgentIn(m, origin) {
+  q("DELETE FROM agent_asks WHERE topic_id = ? AND parent_id IS ? AND state = 'failed'").run(m.topic_id, m.parent_id); // it reads those with the rest of the chat
+  q('INSERT INTO agent_asks (message_id, topic_id, parent_id, user_id, origin, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(m.id, m.topic_id, m.parent_id, m.user.id, origin || null, now());
+  asksChanged(m.user.id);
+}
+const agentDm = (ref) => { const t = resolveTopic(ref, { dm: true }); return t.agent ? t : fail(400, 'That is not a chat with your AI'); };
+route('POST', '/api/topics/:topic/claim', ({ params, user, body, viaAi }) => {
+  notAi(viaAi);
+  const t = agentDm(params.topic), parent = Number(body.parent_id) || null;
+  const rows = q('SELECT * FROM agent_asks WHERE topic_id = ? AND parent_id IS ? ORDER BY message_id').all(t.id, parent);
+  const waiting = rows.filter((r) => r.state === 'waiting');
+  if (!waiting.length || rows.some((r) => r.state === 'working')) return { claimed: false }; // another window or computer has it
+  const key = tempKey(user, { dm: t.id });
+  for (const r of waiting) q("UPDATE agent_asks SET state = 'working', claimed_at = ?, claim_key = ?, tries = tries + 1 WHERE message_id = ?").run(now(), key, r.message_id);
+  asksChanged(user.id);
+  const first = waiting[0].message_id, last = waiting[waiting.length - 1].message_id;
+  const all = hydrateMessages(q(`${MSG_SELECT} WHERE m.topic_id = ? AND ${parent ? '(m.id = ? OR m.parent_id = ?)' : 'm.parent_id IS NULL'} ORDER BY m.id DESC LIMIT 30`).all(t.id, ...(parent ? [parent, parent] : []))).reverse();
+  return { claimed: true, key, message_id: last, parent_id: parent, chat: t.name, prompt: dmPrompt({ name: user.name, label: PLAN_AGENTS[t.agent], chat: t.name, parent, before: all.filter((m) => m.id < first || m.agent), fresh: all.filter((m) => m.id >= first && !m.agent) }) };
+});
+route('POST', '/api/topics/:topic/answer', ({ params, user, body, viaAi, origin }) => {
+  notAi(viaAi);
+  const t = agentDm(params.topic), rows = body.key ? q("SELECT * FROM agent_asks WHERE topic_id = ? AND claim_key = ? AND state = 'working'").all(t.id, String(body.key)) : [];
+  if (!rows.length) return { message: null }; // deleted, or taken over after it ran out of time
+  tempKeys.delete(String(body.key));
+  const text = String(body.text || '').trim().slice(0, 9000), error = body.error ? String(body.error).slice(0, 400) : null, label = PLAN_AGENTS[t.agent];
+  if (error) q("UPDATE agent_asks SET state = 'failed', error = ?, claimed_at = NULL, claim_key = NULL WHERE claim_key = ?").run(error, String(body.key));
+  else q('DELETE FROM agent_asks WHERE claim_key = ?').run(String(body.key));
+  const message = !error && text ? createMessage({ user, topic: t, parentId: rows[0].parent_id, text, urgent: false, attach: [], viaAi: true, agent: label }) : null;
+  asksChanged(user.id);
+  // Asked from somewhere else, like the phone: tell them there that the answer is in.
+  if (message && apns.configured && !statusOf(user)?.quiet && rows.some((r) => !r.origin || r.origin !== origin)) {
+    pushTo(user.id, { aps: { alert: { title: label, body: pushText(text).slice(0, 160) }, sound: 'default', 'thread-id': `topic-${t.id}` }, url: `#/m/${message.id}` }).catch((e) => console.error('[push]', e.message));
+  }
+  return { message };
+});
+route('POST', '/api/topics/:topic/retry', ({ params, user, viaAi }) => {
+  notAi(viaAi);
+  q("UPDATE agent_asks SET state = 'waiting', tries = 0, error = NULL WHERE topic_id = ? AND state = 'failed'").run(agentDm(params.topic).id);
+  asksChanged(user.id);
+  return { ok: true };
+});
+// "@claude" in a DM with a teammate: a key with which your AI can see this one DM while it answers.
+route('POST', '/api/topics/:topic/key', ({ params, user, viaAi }) => {
+  notAi(viaAi);
+  const t = resolveTopic(params.topic, { dm: true });
+  if (!membersOf(t.id)) fail(400, 'Only a direct message needs this');
+  return { key: tempKey(user, { dm: t.id }) };
+});
+function runAsks() {
+  for (const { user_id: id } of q("SELECT DISTINCT user_id FROM agent_asks WHERE state = 'working' AND claimed_at < ?").all(now() - CLAIM_MS)) { // the app was closed halfway: offer it once more
+    q("UPDATE agent_asks SET state = CASE WHEN tries < 2 THEN 'waiting' ELSE 'failed' END, error = CASE WHEN tries < 2 THEN NULL ELSE 'It did not finish' END, claimed_at = NULL, claim_key = NULL WHERE user_id = ? AND state = 'working' AND claimed_at < ?").run(id, now() - CLAIM_MS);
+    asksChanged(id);
+  }
+}
+
 // ---- iPhone push notifications (APNs) ----
 const apns = createApns(process.env, { host: { origin: process.env.APNS_ORIGIN } }); // APNS_ORIGIN is for tests only
 const pushText = (s) => String(s || '').replace(/```[\s\S]*?```/g, ' code ').replace(/[*_`>#~]/g, '').replace(/\s+/g, ' ').trim();
@@ -1146,18 +1344,19 @@ async function pushTo(userId, payload) {
   }
   return sent;
 }
-// Who hears about a new message: people it mentions (@name, @everyone), and everyone already in the thread it replies to.
+// Who hears about a new message: people it mentions (@name, @everyone), everyone already in the thread it replies to, and in a DM always the other person.
 async function pushForMessage(m) {
   if (!apns.configured || !q('SELECT 1 FROM push_tokens LIMIT 1').get()) return;
   const inThread = m.parent_id ? new Set(q('SELECT DISTINCT user_id FROM messages WHERE id = ? OR parent_id = ?').all(m.parent_id, m.parent_id).map((r) => r.user_id)) : new Set();
-  const body = pushText(m.body) || (m.attachments && m.attachments.length ? `📎 ${m.attachments[0].filename}` : '');
+  const people = membersOf(m.topic_id), body = pushText(messageText(m)) || (m.attachments && m.attachments.length ? `📎 ${m.attachments[0].filename}` : '');
   const who = m.agent ? `${m.user.name}'s ${m.agent}` : m.user.name;
   for (const u of q('SELECT * FROM users WHERE id != ? AND id IN (SELECT user_id FROM push_tokens)').all(m.user.id)) {
-    const mentioned = mentionRe(u).test(m.body || '');
-    if (!mentioned && !inThread.has(u.id)) continue;
+    if (people && !people.includes(u.id)) continue; // not in this DM, whatever it says
+    const mentioned = !people && mentionRe(u).test(m.body || '');
+    if (!mentioned && !people && !inThread.has(u.id)) continue;
     if (statusOf(u)?.quiet && !m.urgent) continue; // they paused notifications; only urgent messages get through
     await pushTo(u.id, {
-      aps: { alert: { title: `${who} in #${m.topic_name}${m.parent_id ? ' · thread' : ''}`, subtitle: mentioned ? 'Mentioned you' : undefined, body: body.slice(0, 160) || 'New message' },
+      aps: { alert: { title: people ? who : `${who} in #${m.topic_name}${m.parent_id ? ' · thread' : ''}`, subtitle: mentioned ? 'Mentioned you' : people && m.parent_id ? 'In a thread' : undefined, body: body.slice(0, 160) || 'New message' },
         sound: 'default', badge: computeNew(u).length, 'thread-id': `topic-${m.topic_id}` },
       url: `#/m/${m.id}`,
     });
@@ -1195,8 +1394,9 @@ function mentionRe(user) {
 function computeNew(user) {
   const cleared = (q('SELECT cleared_id c FROM new_state WHERE user_id = ?').get(user.id) || {}).c || 0;
   const re = mentionRe(user);
+  const dms = dmRows(user.id).filter((d) => !d.agent), mine = new Set(dms.map((d) => d.id));
   const rows = q(`SELECT m.id, m.topic_id, m.parent_id, m.user_id, m.body FROM messages m JOIN topics t ON t.id = m.topic_id
-    WHERE t.archived = 0 AND m.created_at >= ? ORDER BY m.id`).all(now() - NEW_WINDOW);
+    WHERE t.archived = 0 AND m.created_at >= ? AND (t.kind = 'topic' OR (m.parent_id IS NOT NULL AND t.id IN (${[...mine].join(',')}))) ORDER BY m.id`).all(now() - NEW_WINDOW);
   const topicRead = new Map(q('SELECT topic_id, last_read_id FROM reads WHERE user_id = ?').all(user.id).map((r) => [r.topic_id, r.last_read_id]));
   const threadRead = new Map(q('SELECT root_id, last_read_id FROM thread_reads WHERE user_id = ?').all(user.id).map((r) => [r.root_id, r.last_read_id]));
   const groups = new Map();
@@ -1205,18 +1405,22 @@ function computeNew(user) {
   for (const [rootId, msgs] of groups) {
     const root = msgs.find((m) => m.id === rootId) || q('SELECT id, topic_id, parent_id, user_id, body FROM messages WHERE id = ?').get(rootId);
     if (!root) continue;
-    const mine = [...msgs, root].filter((m) => m.user_id === user.id).map((m) => m.id);
-    const myLast = mine.length ? Math.max(...mine) : 0;
+    const own = [...msgs, root].filter((m) => m.user_id === user.id).map((m) => m.id), isDm = mine.has(root.topic_id);
+    const myLast = own.length ? Math.max(...own) : 0;
     const base = Math.max(threadRead.get(rootId) || 0, cleared);
     const unread = msgs.filter((m) => {
       if (m.user_id === user.id) return false;
       const floor = Math.max(base, m.id === rootId ? (topicRead.get(m.topic_id) || 0) : 0);
       if (m.id <= floor) return false;
-      if (myLast) return m.id > myLast; // you are in this thread: everything after your last message counts
+      if (myLast || isDm) return m.id > myLast; // you are in this thread: everything after your last message counts
       return re.test(m.body); // you are not: only the messages that mention you
     });
     if (!unread.length) continue;
     out.push({ root_id: rootId, latest_id: unread[unread.length - 1].id, unread: unread.length, mentioned: unread.some((m) => re.test(m.body)), involved: !!myLast });
+  }
+  for (const d of dms) { // one line per person who wrote to you, however much they wrote
+    const u = q('SELECT COUNT(*) c, MAX(id) last FROM messages WHERE topic_id = ? AND parent_id IS NULL AND user_id != ? AND id > ? AND created_at >= ?').get(d.id, user.id, Math.max(d.last_read_id, cleared), now() - NEW_WINDOW);
+    if (u.c) out.push({ root_id: u.last, latest_id: u.last, unread: u.c, mentioned: false, involved: true, dm: true });
   }
   out.sort((a, b) => b.latest_id - a.latest_id);
   return out.slice(0, 100);
@@ -1227,7 +1431,7 @@ route('GET', '/api/new', ({ user }) => {
   const ids = [...new Set(items.flatMap((i) => [i.root_id, i.latest_id]))];
   const byId = new Map(hydrateMessages(q(`${MSG_SELECT} WHERE m.id IN (${ids.map(() => '?').join(',')})`).all(...ids)).map((m) => [m.id, m]));
   const full = items.map((i) => ({ ...i, root: byId.get(i.root_id), latest: byId.get(i.latest_id) })).filter((i) => i.root && i.latest);
-  return { items: full, count: full.length, mentions: full.filter((i) => i.mentioned).length };
+  return { items: full, count: full.length, mentions: full.filter((i) => i.mentioned).length, dms: full.filter((i) => i.dm).length };
 });
 // Owner-only: permanently delete all content for everyone: messages, attachments, notes, ideas, calendar events and the idea map.
 // Kept: accounts (names, colours, sign-in keys, AI connections) and the topics themselves.
@@ -1244,7 +1448,7 @@ route('POST', '/api/admin/clear-messages', ({ user, body, viaAi }) => {
   broadcast('messages.cleared', {});
   return { ok: true, deleted: n };
 });
-route('GET', '/api/new/count', ({ user }) => { const items = computeNew(user); return { count: items.length, mentions: items.filter((i) => i.mentioned).length }; });
+route('GET', '/api/new/count', ({ user }) => { const items = computeNew(user); return { count: items.length, mentions: items.filter((i) => i.mentioned).length, dms: items.filter((i) => i.dm).length }; });
 route('POST', '/api/threads/:id/read', ({ params, user, body }) => {
   const m = getMessage(params.id); const root = m.parent_id || m.id;
   const last = Number(body.last_id) || q('SELECT COALESCE(MAX(id), 0) m FROM messages WHERE id = ? OR parent_id = ?').get(root, root).m;
@@ -1260,7 +1464,7 @@ route('POST', '/api/new/read', ({ user }) => {
 // "Someone is typing" signal. Nothing is stored; clients hide it after a few seconds.
 const lastTyping = new Map();
 route('POST', '/api/topics/:topic/typing', ({ params, user, body }) => {
-  const t = resolveTopic(params.topic);
+  const t = resolveTopic(params.topic, { dm: true });
   const parent = Number(body.parent_id) || null;
   const key = `${user.id}:${t.id}:${parent}`;
   if (Date.now() - (lastTyping.get(key) || 0) > 2000) {
@@ -1271,9 +1475,9 @@ route('POST', '/api/topics/:topic/typing', ({ params, user, body }) => {
   return { ok: true };
 });
 route('GET', '/api/pins', ({ query }) => {
-  const t = resolveTopic(query.get('topic'), { optional: true });
+  const t = resolveTopic(query.get('topic'), { optional: true, dm: true });
   const rows = t ? q(`${MSG_SELECT} WHERE m.pinned = 1 AND m.topic_id = ? ORDER BY m.id DESC`).all(t.id)
-    : q(`${MSG_SELECT} WHERE m.pinned = 1 ORDER BY m.id DESC`).all();
+    : q(`${MSG_SELECT} WHERE m.pinned = 1 AND t.kind = 'topic' ORDER BY m.id DESC`).all();
   return { messages: hydrateMessages(rows) };
 });
 
@@ -1486,14 +1690,14 @@ const metaGet = (k) => { const r = q('SELECT v FROM map_meta WHERE k = ?').get(k
 const metaSet = (k, v) => q('INSERT INTO map_meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(k, JSON.stringify(v));
 const MAP_MIN_BODY = 20; // shorter messages ("ok", "lol") are not worth scanning
 const UNUSED_SQL = `FROM messages m JOIN users u ON u.id = m.user_id JOIN topics t ON t.id = m.topic_id
-  WHERE m.via_ai = 0 AND length(m.body) >= ${MAP_MIN_BODY}
+  WHERE t.kind = 'topic' AND m.via_ai = 0 AND length(m.body || COALESCE(json_extract(m.shared, '$.body'), '')) >= ${MAP_MIN_BODY}
     AND NOT EXISTS (SELECT 1 FROM map_scanned s WHERE s.message_id = m.id)
     AND NOT EXISTS (SELECT 1 FROM ideas i WHERE i.source_message_id = m.id)`;
 const unscannedCount = (topicId) => q(`SELECT COUNT(*) c ${UNUSED_SQL}${topicId ? ' AND m.topic_id = ?' : ''}`).get(...(topicId ? [topicId] : [])).c;
 const clamp15 = (v, d) => (v == null || v === '' ? d : Math.min(5, Math.max(1, Math.round(Number(v)) || d)));
 function mapNodesOut(rows) {
   const srcIds = [...new Set(rows.flatMap((r) => JSON.parse(r.sources || '[]')))];
-  const msgs = srcIds.length ? q(`SELECT m.id, m.body, m.created_at, m.topic_id, u.name AS user_name FROM messages m JOIN users u ON u.id = m.user_id WHERE m.id IN (${srcIds.map(() => '?').join(',')})`).all(...srcIds) : [];
+  const msgs = srcIds.length ? q(`SELECT m.id, m.body || COALESCE(json_extract(m.shared, '$.body'), '') AS body, m.created_at, m.topic_id, u.name AS user_name FROM messages m JOIN users u ON u.id = m.user_id JOIN topics t ON t.id = m.topic_id WHERE t.kind = 'topic' AND m.id IN (${srcIds.map(() => '?').join(',')})`).all(...srcIds) : [];
   const byId = new Map(msgs.map((m) => [m.id, m]));
   return rows.map((n) => ({
     id: n.id, title: n.title, summary: n.summary, area: n.area, topic_id: n.topic_id, topic_name: n.topic_name || null, weight: n.weight,
@@ -1572,7 +1776,7 @@ route('POST', '/api/map/update', ({ user, body, viaAi, req }) => {
       if (twin) fail(400, `“${title}” is already on the map as node ${twin.id}. Update that one and remove node ${cur.id}.`);
       const area = n.area === undefined ? undefined : areaName(n.area);
       const topic = n.topic !== undefined || n.topic_id !== undefined ? resolveTopic(n.topic ?? n.topic_id, { optional: true }) : undefined;
-      const src = idList(n.sources).filter((id) => q('SELECT 1 FROM messages WHERE id = ?').get(id));
+      const src = idList(n.sources).filter((id) => q("SELECT 1 FROM messages m JOIN topics t ON t.id = m.topic_id WHERE m.id = ? AND t.kind = 'topic'").get(id));
       const ideaId = n.idea_id && q('SELECT id FROM ideas WHERE id = ?').get(Number(n.idea_id)) ? Number(n.idea_id) : undefined;
       if (cur) {
         const sources = [...new Set([...JSON.parse(cur.sources || '[]'), ...src])].slice(-40);
@@ -1641,7 +1845,8 @@ route('POST', '/api/ideas', ({ user, body, viaAi }) => {
   let src = null;
   if (body.source_message_id != null) {
     src = q('SELECT id, topic_id FROM messages WHERE id = ?').get(Number(body.source_message_id));
-    if (!src) fail(404, `Message not found: ${body.source_message_id}`);
+    if (!src || !canSee(src.topic_id)) fail(404, `Message not found: ${body.source_message_id}`);
+    if (membersOf(src.topic_id)) fail(400, 'That is a direct message. Add it to a topic first');
     if (!t) t = { id: src.topic_id };
   }
   const ts = now();
@@ -1876,11 +2081,14 @@ route('POST', '/api/files/upload/:token', async ({ req, params, query }) => {
   const owner = q('SELECT * FROM users WHERE id = ?').get(link.userId);
   return { file: storePdf(await readRaw(req, FILE_MAX), query.get('name') || link.filename, owner, link.viaAi) };
 }, { auth: false, raw: true });
-route('GET', '/api/files/:id', ({ params }) => {
-  const f = q('SELECT * FROM files WHERE id = ?').get(Number(params.id));
-  if (!f) fail(404, 'File not found');
-  return { file: fileOut(f) };
-});
+// A file follows its message: whoever can't see that can't get the file. One that isn't sent yet is only for the person who added it.
+function findFile(ref) {
+  const f = /^\d+$/.test(ref) ? q('SELECT * FROM files WHERE id = ?').get(Number(ref)) : q('SELECT * FROM files WHERE key = ?').get(ref);
+  const m = f && f.message_id && q('SELECT topic_id FROM messages WHERE id = ?').get(f.message_id);
+  if (!f || (m ? !canSee(m.topic_id) : f.created_by !== viewer.getStore()?.id)) fail(404, 'File not found');
+  return f;
+}
+route('GET', '/api/files/:id', ({ params }) => ({ file: fileOut(findFile(params.id)) }));
 // Text of a PDF, for the AI: extracted once with pdf.js (via unpdf) and cached.
 const extracting = new Map();
 async function pdfPages(f) {
@@ -1901,9 +2109,7 @@ async function pdfPages(f) {
   return extracting.get(f.id);
 }
 route('GET', '/api/files/:ref/text', async ({ params, query }) => {
-  const ref = params.ref;
-  const f = /^\d+$/.test(ref) ? q('SELECT * FROM files WHERE id = ?').get(Number(ref)) : q('SELECT * FROM files WHERE key = ?').get(ref);
-  if (!f) fail(404, 'File not found');
+  const f = findFile(params.ref);
   if (!isPdf(f)) fail(400, `${f.filename} is not a PDF, so it can't be read as text (it is a ${f.mime} file)`);
   const pages = await pdfPages(f);
   const total = pages.length;
@@ -1954,22 +2160,22 @@ route('GET', '/api/search', ({ query }) => {
   const limit = Math.min(Number(query.get('limit')) || 30, 100);
   const none = { messages: [], notes: [], ideas: [], term };
   // An exact name wins; otherwise the first one that starts like that.
-  const byName = (table, v) => q(`SELECT * FROM ${table} WHERE name LIKE ? ESCAPE '\\' ORDER BY (name = ? COLLATE NOCASE) DESC, name LIMIT 1`).get(`${esc(v)}%`, v);
+  const byName = (table, v) => q(`SELECT * FROM ${table} WHERE name LIKE ? ESCAPE '\\'${table === 'topics' ? " AND kind = 'topic'" : ''} ORDER BY (name = ? COLLATE NOCASE) DESC, name LIMIT 1`).get(`${esc(v)}%`, v);
   let t = resolveTopic(query.get('topic'), { optional: true });
-  if (f.in && !(t = byName('topics', f.in))) return none;
+  if (f.in && !(t = byName('topics', f.in) || q("SELECT * FROM topics WHERE parent_id IS NOT NULL AND name LIKE ? ESCAPE '\\' ORDER BY name LIMIT 1").get(`%/${esc(f.in)}%`))) return none;
   const who = f.from ? byName('users', f.from) : null;
   if (f.from && !who) return none;
   const has = f.has ? HAS[{ files: 'file', images: 'image', picture: 'image', pictures: 'image', links: 'link', polls: 'poll' }[f.has.toLowerCase()] || f.has.toLowerCase()] : null;
   if ((f.has && !has) || (!term && !f.in && !who && !has)) return none;
-  const where = ["m.body LIKE ? ESCAPE '\\'"], args = [like];
-  if (t) { where.push('m.topic_id = ?'); args.push(t.id); }
+  const where = ["(m.body LIKE ? ESCAPE '\\' OR json_extract(m.shared, '$.body') LIKE ? ESCAPE '\\')", seenSql()], args = [like, like];
+  if (t) where.push(`m.topic_id IN (${withSubtopics(t)})`);
   if (who) { where.push('m.user_id = ?'); args.push(who.id); }
   if (has) where.push(has);
   const messages = hydrateMessages(q(`${MSG_SELECT} WHERE ${where.join(' AND ')} ORDER BY m.id DESC LIMIT ?`).all(...args, limit));
   if (who || has) return { ...none, messages }; // those only make sense for messages
-  const ntf = t ? ' AND n.topic_id = ' + t.id : '';
+  const ntf = t ? ` AND n.topic_id IN (${withSubtopics(t)})` : '';
   const notes = q(`${NOTE_SELECT} WHERE (n.title LIKE ? ESCAPE '\\' OR n.body LIKE ? ESCAPE '\\')${ntf} ORDER BY n.updated_at DESC LIMIT ?`).all(like, like, limit).map((n) => noteOut(n, false));
-  const itf = t ? ' AND i.topic_id = ' + t.id : '';
+  const itf = t ? ` AND i.topic_id IN (${withSubtopics(t)})` : '';
   const ideas = q(`${IDEA_SELECT} WHERE (i.title LIKE ? ESCAPE '\\' OR i.body LIKE ? ESCAPE '\\')${itf} ORDER BY i.updated_at DESC LIMIT ?`).all(like, like, limit).map(ideaOut);
   return { messages, notes, ideas, term };
 });
@@ -1978,8 +2184,8 @@ route('GET', '/api/activity', ({ query }) => {
   const hours = Math.min(Math.max(Number(query.get('hours')) || 24, 1), 24 * 90);
   const since = parseSince(query.get('since')) ?? now() - hours * 3600_000;
   const t = resolveTopic(query.get('topic'), { optional: true });
-  const rows = t ? q(`${MSG_SELECT} WHERE m.created_at >= ? AND m.topic_id = ? ORDER BY m.id LIMIT 2000`).all(since, t.id)
-    : q(`${MSG_SELECT} WHERE m.created_at >= ? ORDER BY m.id LIMIT 2000`).all(since);
+  const within = (col) => (t ? ` AND ${col} IN (${withSubtopics(t)})` : ''); // a topic brings its subtopics along; DMs are never part of this
+  const rows = q(`${MSG_SELECT} WHERE m.created_at >= ? AND t.kind = 'topic'${within('m.topic_id')} ORDER BY m.id LIMIT 2000`).all(since);
   const msgs = hydrateMessages(rows);
   // Pull in thread roots that are older than the window so replies keep their context.
   const missingRoots = [...new Set(msgs.filter((m) => m.parent_id && !msgs.some((x) => x.id === m.parent_id)).map((m) => m.parent_id))];
@@ -1990,10 +2196,8 @@ route('GET', '/api/activity', ({ query }) => {
     byTopic.get(m.topic_id).messages.push(m);
   }
   for (const g of byTopic.values()) g.messages.sort((a, b) => a.id - b.id);
-  const notes = (t ? q(`${NOTE_SELECT} WHERE n.updated_at >= ? AND n.topic_id = ? ORDER BY n.updated_at DESC`).all(since, t.id)
-    : q(`${NOTE_SELECT} WHERE n.updated_at >= ? ORDER BY n.updated_at DESC`).all(since)).map((n) => noteOut(n, false));
-  const ideas = (t ? q(`${IDEA_SELECT} WHERE i.updated_at >= ? AND i.topic_id = ? ORDER BY i.updated_at DESC`).all(since, t.id)
-    : q(`${IDEA_SELECT} WHERE i.updated_at >= ? ORDER BY i.updated_at DESC`).all(since)).map(ideaOut);
+  const notes = q(`${NOTE_SELECT} WHERE n.updated_at >= ?${within('n.topic_id')} ORDER BY n.updated_at DESC`).all(since).map((n) => noteOut(n, false));
+  const ideas = q(`${IDEA_SELECT} WHERE i.updated_at >= ?${within('i.topic_id')} ORDER BY i.updated_at DESC`).all(since).map(ideaOut);
   return { since, topics: [...byTopic.values()], notes, ideas };
 });
 
@@ -2094,7 +2298,7 @@ const server = http.createServer(async (req, res) => {
     const body = r.raw ? null : ['POST', 'PATCH', 'PUT'].includes(req.method) ? await readBody(req, r.maxBody) : {};
     const viaAi = String(req.headers['x-loft-client'] || '').toLowerCase() === 'mcp';
     const origin = String(req.headers['x-loft-session'] || '').slice(0, 64) || null;
-    const out = await r.handler({ req, res, params, query: url.searchParams, user, body, viaAi, origin });
+    const out = await viewer.run({ id: user ? user.id : 0, ai: viaAi, dm: Number(req.headers['x-loft-dm']) || null }, () => r.handler({ req, res, params, query: url.searchParams, user, body, viaAi, origin }));
     if (out && out.raw != null) {
       res.writeHead(200, { 'Content-Type': out.type, 'Content-Disposition': `attachment; filename="${out.filename}"`, 'Cache-Control': 'no-store' });
       return res.end(out.raw);
@@ -2158,7 +2362,7 @@ async function handleMcp(req, res, url) {
   if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST', 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Use POST (MCP streamable HTTP, JSON responses)' })); }
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : url.pathname.slice(5) || null;
-  const temp = tempKeys.get(token), pass = temp && temp.until > now() ? temp : null, readOnly = !!pass && !pass.run && !pass.note;
+  const temp = tempKeys.get(token), pass = temp && temp.until > now() ? temp : null, readOnly = !!pass && !pass.run && !pass.note && !pass.dm;
   const user = userByToken(pass ? pass.token : token);
   if (!user) return send(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Not signed in: use your Loft sign-in key (Loft → Connect AI)' } });
   const body = await readBody(req, 40_000_000); // tool calls may carry a base64 PDF
@@ -2178,7 +2382,7 @@ async function handleMcp(req, res, url) {
         payload = { ...payload, base_version: pass.version }; // never write over something a person typed in the meantime
       }
       const r = await fetch(`http://127.0.0.1:${server.address().port}${p}`, {
-        method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}`, 'X-Loft-Client': 'mcp', 'X-Loft-Base': `${proto}://${req.headers.host}`, ...(req.headers['x-loft-agent'] ? { 'X-Loft-Agent': String(req.headers['x-loft-agent']) } : {}) },
+        method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}`, 'X-Loft-Client': 'mcp', 'X-Loft-Base': `${proto}://${req.headers.host}`, ...(pass && pass.dm ? { 'X-Loft-DM': String(pass.dm) } : {}), ...(req.headers['x-loft-agent'] ? { 'X-Loft-Agent': String(req.headers['x-loft-agent']) } : {}) },
         body: payload ? JSON.stringify(payload) : undefined,
       });
       const data = await r.json().catch(() => ({}));

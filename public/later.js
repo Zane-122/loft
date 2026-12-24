@@ -55,7 +55,7 @@ function reminderHtml(r) {
   return `<div class="new-item later-item ${r.due ? 'due' : ''}" data-action="open-new" data-root="${m.parent_id || m.id}" data-latest="${m.id}">
     ${avatar(m.user)}
     <div class="new-main">
-      <div class="new-head"><b>${esc(authorName(m))}</b><span class="muted">#${esc(m.topic_name)} · ${r.due ? `reminded ${ago(r.remind_at)}` : `⏰ ${whenLabel(r.remind_at)}`}</span></div>
+      <div class="new-head"><b>${esc(authorName(m))}</b><span class="muted">${esc(placeOf(m))} · ${r.due ? `reminded ${ago(r.remind_at)}` : `⏰ ${whenLabel(r.remind_at)}`}</span></div>
       <div class="new-body">${esc(plain(m.body) || (m.attachments[0] ? `📎 ${m.attachments[0].filename}` : '')).slice(0, 220)}</div>
       <div class="later-actions"><button class="btn sm" data-action="later-done" data-id="${r.id}">${r.due ? '✓ Done' : 'Remove'}</button><button class="btn ghost sm" data-action="remind" data-id="${m.id}">${r.due ? 'Remind me again' : 'Change time'}</button></div>
     </div></div>`;
@@ -63,7 +63,7 @@ function reminderHtml(r) {
 function scheduledHtml(x) {
   return `<div class="new-item later-item sched ${x.error ? 'failed' : ''}">
     <div class="new-main">
-      <div class="new-head"><b>To #${esc(x.topic_name)}${x.parent_id ? ' · thread' : ''}</b><span class="muted">🕒 ${whenLabel(x.send_at)}${x.urgent ? ' · 🚨 urgent' : ''}${x.via_ai ? ' · ✦ via AI' : ''}</span></div>
+      <div class="new-head"><b>To ${esc(placeOf(x))}${x.parent_id ? ' · thread' : ''}</b><span class="muted">🕒 ${whenLabel(x.send_at)}${x.urgent ? ' · 🚨 urgent' : ''}${x.via_ai ? ' · ✦ via AI' : ''}</span></div>
       <div class="new-body">${esc(plain(x.body)).slice(0, 400)}${x.attachments ? ` <span class="muted">📎 ${x.attachments}</span>` : ''}</div>
       ${x.error ? `<div class="later-error">Couldn't send: ${esc(x.error)}</div>` : ''}
       <div class="later-actions"><button class="btn sm" data-action="sched-send" data-id="${x.id}">Send now</button><button class="btn ghost sm" data-action="sched-edit" data-id="${x.id}">Edit</button><button class="btn ghost sm danger" data-action="sched-delete" data-id="${x.id}">Delete</button></div>
@@ -82,7 +82,7 @@ function renderLater() {
 }
 function schedEditModal(x) {
   const m = openModal(`<h3>Edit scheduled message</h3>
-    <label>Message to #${esc(x.topic_name)}<textarea name="text"></textarea></label>
+    <label>Message to ${esc(placeOf(x))}<textarea name="text"></textarea></label>
     <label>Send at<input type="datetime-local" name="at"></label>
     <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save</button></div>`, { form: true });
   m.text.value = x.body; m.at.value = localInput(x.send_at); const was = m.at.value;
@@ -106,7 +106,7 @@ function reminderDue(ev) {
   refreshLater();
   const m = ev.reminder.message, open = () => goMessage(m);
   toast(`⏰ ${authorName(m)}: ${plain(m.body).slice(0, 60) || 'Reminder'}`, { action: 'Open', onAction: open });
-  if (notifyReady()) Promise.resolve().then(() => pushNotify({ title: `⏰ Reminder · #${m.topic_name}`, body: `${authorName(m)}: ${plain(m.body).slice(0, 160)}`, tag: `loft-remind-${ev.reminder.id}`, silent: false, onclick: open })).catch(() => {});
+  if (notifyReady()) Promise.resolve().then(() => pushNotify({ title: `⏰ Reminder · ${placeOf(m)}`, body: `${authorName(m)}: ${plain(m.body).slice(0, 160)}`, tag: `loft-remind-${ev.reminder.id}`, silent: false, onclick: open })).catch(() => {});
 }
 
 // ------------------------------------------------------------------ polls

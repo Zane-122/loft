@@ -48,7 +48,7 @@
       const name = raw.replace(/[._-]+$/, ''), tail = raw.slice(name.length);
       return name && window.loftIsMention && window.loftIsMention(name) ? `${pre}<span class="mention" data-mention="${name}">@${name}</span>${tail}` : all;
     });
-    s = s.replace(/(^|[\s(])#([a-z0-9_-]{2,40})\b/g, (all, pre, slug) => {
+    s = s.replace(/(^|[\s(])#([a-z0-9_-]{2,40}(?:\/[a-z0-9_-]{2,40})?)(?![\w/-])/g, (all, pre, slug) => {
       const href = window.loftTopicHref && window.loftTopicHref(slug);
       return href ? `${pre}<a class="topic-ref" href="${href}">#${slug}</a>` : all;
     });

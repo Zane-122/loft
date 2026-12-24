@@ -83,7 +83,8 @@ Send the invite link. Teammates either open it in a browser, or install the desk
 
 | | |
 |---|---|
-| **Topics** | Channels such as `#product` and `#launch`. Each one has its own **Chat · Notes · Ideas · Pinned** tabs. Unread badges, archive, rename. |
+| **Topics** | Channels such as `#product` and `#launch`. Each one has its own **Chat · Notes · Ideas · Pinned** tabs. Unread badges, archive, rename. Point at a topic and press **＋** to put a subtopic inside it, like `#product/bugs`, with a chat, notes, ideas and calendar of its own. |
+| **Direct messages** | Click a teammate in the sidebar to write to them. Only the two of you can see it, and so can your own AI if you ask it something there with `@claude`, for that one answer. Click **Claude** to talk to your own AI in private: no `@` needed, and you can write from your phone while the desktop app on your computer answers. **Add to a topic** on any direct message puts a copy of that one message, with its files, in a topic or subtopic. |
 | **Threads** | Reply in a side panel so the main chat stays tidy. |
 | **Messages** | Markdown with a formatting bar (⌘B, ⌘I, ⌘E, ⌘K), @mention and #topic suggestions as you type, quick reactions on hover, edit (↑ edits your last one), delete, pin, copy a link to a message. Messages appear the moment you send them (with Try again if the network drops), unsent text is kept per topic, you see who is typing, a red **New** line marks where you left off, and a button takes you back to the newest messages. |
 | **Remind me** | ⏰ in a message's menu brings it back when you can deal with it: in an hour, tomorrow morning, or any time you pick. You get a notification (and a push on iPhone), and it waits on your private **Later** page until you mark it done. |

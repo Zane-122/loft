@@ -68,7 +68,7 @@ function catchParts(text, seen) {
 
 function catchRow(x) {
   const inTopic = (o) => (o.topic_name ? `#${esc(o.topic_name)} · ` : '');
-  const [href, icon, meta] = x.msg ? [`#/m/${x.msg.id}`, avatar(x.msg.user, 'xs'), `#${esc(x.msg.topic_name)} · ${ago(x.msg.created_at)}`]
+  const [href, icon, meta] = x.msg ? [`#/m/${x.msg.id}`, avatar(x.msg.user, 'xs'), `${esc(placeOf(x.msg))} · ${ago(x.msg.created_at)}`]
     : x.note ? [`#/notes/${x.note.id}`, '📝', `${inTopic(x.note)}note`] : x.idea ? ['#/ideas', '💡', `${inTopic(x.idea)}idea`] : ['', '·', ''];
   const inner = `<span class="catch-ico">${icon}</span><span class="catch-text">${esc(x.text)}</span><span class="muted">${meta}</span>`;
   return href ? `<a class="catch-row" href="${href}">${inner}</a>` : `<div class="catch-row">${inner}</div>`;

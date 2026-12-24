@@ -9,7 +9,7 @@ const STATUS = { new: '💭 New', exploring: '🔍 Exploring', doing: '🚧 Doin
 
 const S = {
   token: localStorage.getItem('loft_token'), me: null, config: null,
-  topics: [], users: [], online: new Set(), route: {},
+  topics: [], dms: [], asks: [], users: [], online: new Set(), route: {},
   messages: [], hasMore: false, chatLoad: null, eventSource: null, eventLastSeen: 0, thread: null, editingId: null, editDraft: '',
   notes: [], note: null, noteDirty: false, noteSaving: false, noteTimer: null, noteConflict: null, noteMode: 'edit',
   ideas: [], pins: [],
@@ -55,8 +55,9 @@ function ago(ts) {
 }
 const photoOf = (u) => { const known = u && u.id && (S.me && S.me.id === u.id ? S.me : S.users.find((x) => x.id === u.id)); return (known || u || {}).photo || ''; };
 const avatar = (u, cls = '') => photoOf(u) ? `<div class="avatar photo ${cls}" style="background-image:url('${esc(photoOf(u))}')" title="${esc(u.name || '')}"></div>` : `<div class="avatar ${cls}" style="background:${u?.color || '#999'}" title="${esc(u?.name || '')}">${esc((u?.name || '?')[0].toUpperCase())}</div>`;
-const currentTopic = () => S.topics.find((t) => t.id === S.route.topicId) || null;
-const topicById = (id) => S.topics.find((t) => t.id === id);
+const topicById = (id) => S.topics.find((t) => t.id === id) || S.dms.find((d) => d.id === id); // a direct message is a private topic
+const currentTopic = () => topicById(S.route.topicId) || null;
+const setTopics = (r) => { S.topics = r.topics; S.dms = r.dms || []; S.asks = r.asks || []; };
 const userByName = (n) => S.users.find((u) => u.name.toLowerCase() === String(n).toLowerCase());
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 const plain = (s) => String(s || '').replace(/- \[[ xX]\]/g, '☐').replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim();
@@ -141,8 +142,8 @@ function renderMe() {
 
 async function startApp() {
   $('#app').hidden = false;
-  const [{ topics }, users] = await keepTrying(() => Promise.all([api('GET', '/api/topics'), api('GET', '/api/users')]));
-  S.topics = topics; S.users = users.users; S.online = new Set(users.online);
+  const [topics, users] = await keepTrying(() => Promise.all([api('GET', '/api/topics'), api('GET', '/api/users')]));
+  setTopics(topics); S.users = users.users; S.online = new Set(users.online);
   renderMe();
   renderTeam();
   connectEvents();
@@ -166,13 +167,14 @@ async function startApp() {
 const AGENT_IDS = ['claude', 'chat'];
 const agentRe = (id) => new RegExp(`(^|[^\\w])@${id}\\b[,:]?`, 'gi');
 const agentLabel = (id) => (S.agents && S.agents[id] && S.agents[id].label) || (id === 'chat' ? 'Chat' : 'Claude');
-const authorName = (m) => (m.agent ? `${m.user.name}'s ${m.agent}` : m.user.name);
+const authorName = (m) => (!m.agent ? m.user.name : (dmOf(m.topic_id) || {}).agent ? m.agent : `${m.user.name}'s ${m.agent}`);
 const activeAgents = () => (S.agents ? AGENT_IDS.filter((id) => S.agents[id] && S.agents[id].enabled && S.agents[id].found) : []);
 const agentHandled = new Set(); const agentBusy = new Map(); // "topic:root" -> agent id
 async function refreshAgents() {
   if (!DESKTOP || !DESKTOP.agentStatus) return;
   S.agents = await DESKTOP.agentStatus().catch(() => null);
   if ($('#agents-local')) $('#agents-local').outerHTML = agentsLocalHtml();
+  renderTeam(); renderMessages(); runAsks();
   talkPaint(); runTalks(); // something said may be waiting for the AI that was just turned on
 }
 function agentsLocalHtml() {
@@ -181,7 +183,7 @@ function agentsLocalHtml() {
   const row = (id, what, note) => { const a = S.agents[id] || {};
     return `<div class="agent-row ${a.enabled && a.found ? 'on' : ''}"><label class="switch-row"><input type="checkbox" data-action="agent-toggle" data-agent="${id}" ${a.enabled ? 'checked' : ''} ${a.found ? '' : 'disabled'}><span><b>@${id}</b> · ${what}<br>${a.found ? `<span class="muted small">${esc(a.version || 'Installed')} found. ${note}</span>` : `<span class="muted small">Loft couldn’t find the <code>${id === 'chat' ? 'codex' : 'claude'}</code> command on this computer. Install it from ${esc(a.install || '')} (the Codex app alone isn’t enough, you need the command-line tool), sign in, then quit and reopen Loft.</span>`}</span></label></div>`; };
   return `<div id="agents-local" class="ai-local"><div><b>Talk to your AI in Loft</b></div>
-    <p class="muted small">Write <code>@claude …</code> or <code>@chat …</code> in a message. Your own AI answers in its thread as “${esc(S.me.name)}’s Claude” or “${esc(S.me.name)}’s Chat”. It uses the AI app already signed in on this computer (no API key) and only works while this app is open. Only your own messages can start it.</p>
+    <p class="muted small">Write <code>@claude …</code> or <code>@chat …</code> in a message. Your own AI answers in its thread as “${esc(S.me.name)}’s Claude” or “${esc(S.me.name)}’s Chat”. You can also talk to it in private under Direct messages. It uses the AI app already signed in on this computer (no API key) and only works while this app is open. Only your own messages can start it.</p>
     ${row('claude', 'Claude (Claude Code)', 'It can use Loft’s tools only: no files, no terminal.')}
     ${row('chat', 'ChatGPT / OpenAI (Codex CLI)', 'It can use Loft’s tools, and can also read files on this computer.')}
   </div>`;
@@ -201,7 +203,7 @@ function agentUnavailableText(id) {
 }
 async function agentUnavailable(m, id) {
   if (agentHandled.has(m.id)) return; agentHandled.add(m.id);
-  try { await api('POST', `/api/topics/${m.topic_id}/messages`, { body: agentUnavailableText(id), parent_id: m.parent_id || m.id }, { 'X-Loft-Client': 'mcp', 'X-Loft-Agent': agentLabel(id) }); } catch (e) { toast(`✦ ${agentUnavailableText(id)}`); }
+  try { await api('POST', `/api/topics/${m.topic_id}/messages`, { body: agentUnavailableText(id), parent_id: m.parent_id || m.id }, aiHeaders(m, id)); } catch (e) { toast(`✦ ${agentUnavailableText(id)}`); }
 }
 // Threads where an agent said it will keep listening, so the next message needs no @tag. "topic:root:agent" -> last activity
 const agentListen = new Map(); const LISTEN_MS = 30 * 60_000;
@@ -230,7 +232,7 @@ function renderListening() {
 const agentChanges = []; // not shown yet, oldest first: { m, at }
 function showChange(m) {
   const el = $(`#thread-msg-${m.id}`) || $(`#main-msg-${m.id}`);
-  if (!el) return toast(`✦ Changed in #${m.topic_name}`, { action: 'Show', onAction: () => { location.hash = `#/m/${m.id}`; } });
+  if (!el) return toast(`✦ Changed in ${inPlace(m)}`, { action: 'Show', onAction: () => { location.hash = `#/m/${m.id}`; } });
   el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); el.classList.add('flash');
 }
 async function askAgent(m, id, followup = false) {
@@ -240,7 +242,7 @@ async function askAgent(m, id, followup = false) {
   if (!m.parent_id && S.route.topicId === m.topic_id) await openThread(m.id).catch(() => {}); else renderThreadMessages(true);
   const text = m.body.replace(agentRe(id), '$1').trim() || m.body, asked = Date.now();
   let res;
-  try { res = await DESKTOP.agentAsk({ agent: id, token: S.token, text, topic: m.topic_name, messageId: m.id, parentId: m.parent_id || 0, author: S.me.name, followup }); }
+  try { res = await DESKTOP.agentAsk({ agent: id, ...await askAccess(m, text), topic: m.topic_name, messageId: m.id, parentId: m.parent_id || 0, author: S.me.name, followup }); }
   catch (e) { res = { ok: false, error: e.message }; }
   agentBusy.delete(busyKey); renderTyping(); renderThreadMessages();
   if (!res.ok) return toast(`✦ ${res.error}`);
@@ -248,7 +250,7 @@ async function askAgent(m, id, followup = false) {
   renderListening();
   if (res.silent || !res.text) { const i = agentChanges.findIndex((c) => c.at >= asked); if (i >= 0) showChange(agentChanges.splice(i, 1)[0].m); return; }
   try {
-    const { message } = await api('POST', `/api/topics/${m.topic_id}/messages`, { body: res.text, parent_id: root }, { 'X-Loft-Client': 'mcp', 'X-Loft-Agent': agentLabel(id) });
+    const { message } = await api('POST', `/api/topics/${m.topic_id}/messages`, { body: res.text, parent_id: root }, aiHeaders(m, id));
     if (S.thread && S.thread.root.id === root && !S.thread.replies.some((x) => x.id === message.id)) { S.thread.replies.push(message); renderThreadMessages(true); }
   } catch (e) { fail(e); }
 }
@@ -286,8 +288,8 @@ setInterval(() => { if (S.eventSource && Date.now() - S.eventLastSeen > 70_000) 
 
 const refreshTopics = debounce(async () => {
   try {
-    S.topics = (await api('GET', '/api/topics')).topics;
-    renderSidebar(); renderHeader();
+    setTopics(await api('GET', '/api/topics'));
+    renderSidebar(); renderTeam(); renderHeader(); runAsks();
   } catch (e) { console.error('Could not refresh topics', e); }
 }, 250);
 
@@ -313,6 +315,7 @@ function handleEvent(ev) {
       if (S.messages) renderMessages(); break;
     }
     case 'topic.changed': refreshTopics(); break;
+    case 'asks.changed': asksChanged(ev.asks); break;
     case 'later.changed': refreshLater(); break;
     case 'schedule.due': planDue(ev); break;
     case 'schedule.by_ai': planByAi(ev); break;
@@ -320,7 +323,7 @@ function handleEvent(ev) {
     case 'message.created': {
       const m = ev.message;
       if (!document.body.classList.contains('thread-window')) maybeNotify(m);
-      if (m.user.id === S.me.id && !m.via_ai && !document.body.classList.contains('thread-window')) {
+      if (m.user.id === S.me.id && !m.via_ai && !(dmOf(m.topic_id) || {}).agent && !document.body.classList.contains('thread-window')) {
         const hit = (id) => new RegExp(`(^|[^\\w])@${id}\\b`, 'i').test(m.body);
         const id = activeAgents().find(hit);
         if (id) askAgent(m, id); else { const off = AGENT_IDS.find(hit); if (off) agentUnavailable(m, off); else { const L = listeningAgent(m); if (L && activeAgents().includes(L)) followUp(m, L); } }
@@ -336,7 +339,7 @@ function handleEvent(ev) {
           S.messages.push(m); if (!atBottom && m.user.id !== S.me.id) S.newCount = (S.newCount || 0) + 1;
           renderMessages(m.user.id === S.me.id); markRead();
         }
-      } else if (!m.parent_id) refreshTopics();
+      } else if (!m.parent_id || !topicById(m.topic_id)) refreshTopics();
       if (m.parent_id && S.thread && S.thread.root.id === m.parent_id && !S.thread.replies.some((x) => x.id === m.id)) {
         S.thread.replies.push(m); renderThreadMessages(m.user.id === S.me.id);
       }
@@ -387,13 +390,14 @@ function handleEvent(ev) {
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
   if (parts[0] === 't' && parts[1]) return { topic: parts[1].toLowerCase(), tab: parts[2] || 'chat', noteId: parts[3] ? Number(parts[3]) : null };
+  if (parts[0] === 'dm' && parts[1]) return { dm: parts[1].toLowerCase(), topic: null, tab: parts[2] === 'pins' ? 'pins' : 'chat', noteId: null };
   if (['new', 'later', 'account', 'notes', 'ideas', 'pins', 'calendar', 'map'].includes(parts[0])) return { topic: null, tab: parts[0], noteId: parts[1] ? Number(parts[1]) : null };
   return null;
 }
 const EVERYONE = ['everyone', 'channel', 'here'];
 window.loftIsMention = (n) => { n = String(n).toLowerCase(); return EVERYONE.includes(n) || AGENT_IDS.includes(n) || (S.users || []).some((u) => u.name.toLowerCase() === n); };
 window.loftTopicHref = (slug) => { const t = (S.topics || []).find((x) => x.name.toLowerCase() === String(slug).toLowerCase()); return t ? topicHref(t) : ''; };
-const topicHref = (t, tab = '') => `#/t/${encodeURIComponent(t.name)}${tab && tab !== 'chat' ? '/' + tab : ''}`;
+const topicHref = (t, tab = '') => t.kind === 'dm' ? dmHref(t.agent || t.user_id, tab) : `#/t/${encodeURIComponent(t.name)}${tab && tab !== 'chat' ? '/' + tab : ''}`;
 const noteHref = (n) => { const t = n.topic_id && topicById(n.topic_id); return S.route.topicId && t ? `${topicHref(t, 'notes')}/${n.id}` : `#/notes/${n.id}`; };
 
 async function onRoute() {
@@ -401,12 +405,12 @@ async function onRoute() {
   if (tw) { // a thread in its own window: no sidebar, no chat behind it
     document.body.classList.add('thread-window');
     S.route = { topic: null, tab: 'thread', topicId: null };
-    try { await openThread(Number(tw[1])); document.title = `Thread · #${S.thread.root.topic_name}`; } catch (e) { fail(e); }
+    try { await openThread(Number(tw[1])); document.title = `Thread · ${placeOf(S.thread.root)}`; } catch (e) { fail(e); }
     return;
   }
   const mm = location.hash.match(/^#\/m\/(\d+)$/);
   if (mm) {
-    try { const { message } = await api('GET', `/api/messages/${mm[1]}`); const t = topicById(message.topic_id); if (t) history.replaceState(null, '', topicHref(t)); await onRoute(); jumpToMessage(message); }
+    try { const { message } = await api('GET', `/api/messages/${mm[1]}`); if (!topicById(message.topic_id)) setTopics(await api('GET', '/api/topics')); const t = topicById(message.topic_id); if (t) history.replaceState(null, '', topicHref(t)); await onRoute(); jumpToMessage(message); }
     catch (e) { fail(e); }
     return;
   }
@@ -417,14 +421,17 @@ async function onRoute() {
   if (r.topic) {
     topic = S.topics.find((t) => t.name === r.topic);
     if (!topic) { toast(`#${r.topic} not found`); if (first) location.replace(topicHref(first)); return; }
+  } else if (r.dm) {
+    try { topic = await openDm(r.dm); } catch (e) { fail(e); if (first) location.replace(topicHref(first)); return; }
   }
   if (S.noteDirty) await saveNote();
   const prev = S.route;
   S.route = { ...r, topicId: topic ? topic.id : null };
-  if (topic) S.lastTopicId = topic.id;
+  if (topic) S.lastChatId = topic.id;
+  if (r.topic) S.lastTopicId = topic.id;
   $('#app').classList.remove('drawer');
   const sameView = prev.topicId === S.route.topicId && prev.tab === r.tab;
-  renderSidebar(); renderHeader(); renderTabbar(); setTimeout(talkPaint);
+  renderSidebar(); renderTeam(); renderHeader(); renderTabbar(); setTimeout(talkPaint);
   if (r.tab !== 'chat' && r.tab !== 'pins' && r.tab !== 'new' && r.tab !== 'later' && S.thread) closeThread();
   try {
     if (r.tab === 'chat') { if (!sameView) await loadChat(); }
@@ -460,13 +467,14 @@ function maybeNotify(m) {
   const focused = document.visibilityState === 'visible' && document.hasFocus();
   const viewing = (S.route.tab === 'chat' && S.route.topicId === m.topic_id && !m.parent_id) || (S.thread && S.thread.root.id === m.parent_id);
   if (focused && viewing) return;
-  const mentionsMe = new RegExp(`(^|[^\\w])@(${S.me.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|everyone|channel|here)(?![\\w])`, 'i').test(m.body);
+  const dm = /^dm:/.test(m.topic_name);
+  const mentionsMe = !dm && new RegExp(`(^|[^\\w])@(${S.me.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|everyone|channel|here)(?![\\w])`, 'i').test(m.body);
   const myThread = S.thread && S.thread.root.id === m.parent_id;
-  Promise.resolve().then(() => pushNotify({ title: `${authorName(m)}${m.via_ai && !m.agent ? ' (via AI)' : ''} in #${m.topic_name}${m.parent_id ? ' · thread' : ''}`,
-    body: m.body.replace(/[*_`>#]/g, '').slice(0, 180), tag: `loft-${m.id}`, silent: own ? false : (!mentionsMe && !myThread), onclick: () => goMessage(m) }))
+  Promise.resolve().then(() => pushNotify({ title: `${authorName(m)}${m.via_ai && !m.agent ? ' (via AI)' : ''}${dm ? '' : ` in #${m.topic_name}`}${m.parent_id ? ' · thread' : ''}`,
+    body: (messageText(m) || (m.attachments.length ? `📎 ${m.attachments[0].filename}` : '')).replace(/[*_`>#]/g, '').slice(0, 180), tag: `loft-${m.id}`, silent: own || dm ? false : (!mentionsMe && !myThread), onclick: () => goMessage(m) }))
     .then((r) => { if (r && r.ok === false && !notifyErrorShown) { notifyErrorShown = true; toast(r.error || 'Could not show notifications'); } })
     .catch((e) => { if (!notifyErrorShown) { notifyErrorShown = true; toast(`Could not show notifications: ${e.message}`); } });
-  if (DESKTOP && mentionsMe) DESKTOP.attention();
+  if (DESKTOP && (mentionsMe || (dm && !own))) DESKTOP.attention();
 }
 // The iPhone app: real push notifications through Apple, so they arrive even when the app is closed.
 const IOS_APP = /LoftiOS/.test(navigator.userAgent) && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.loft;
@@ -476,13 +484,13 @@ async function iosPushTest() {
 }
 function notifyModal() {
   if (IOS_APP) {
-    return openModal(`<h3>🔔 Notifications</h3><p style="margin:0 0 12px;line-height:1.5">Loft sends a push notification to this iPhone when someone <b>mentions you</b> (or uses <b>@everyone</b>) or <b>replies in a thread you’re in</b>, even when the app is closed.</p>
+    return openModal(`<h3>🔔 Notifications</h3><p style="margin:0 0 12px;line-height:1.5">Loft sends a push notification to this iPhone when someone <b>writes to you directly</b>, <b>mentions you</b> (or uses <b>@everyone</b>) or <b>replies in a thread you’re in</b>, even when the app is closed.</p>
       <p class="muted" style="margin:0 0 14px;font-size:13px">Not getting them? Open the iPhone Settings app → Notifications → Loft and allow notifications, and check that Focus / Do Not Disturb is off.</p>
       <div class="actions"><button type="button" class="btn" data-close>Close</button><button type="button" class="btn primary" data-action="ios-push-test">Send a test</button></div>`);
   }
   const p = DESKTOP && DESKTOP.notify ? 'granted' : window.Notification ? Notification.permission : 'unsupported';
   const where = DESKTOP ? (navigator.platform.startsWith('Mac') ? 'System Settings → Notifications → Loft' : 'Windows Settings → System → Notifications → Loft') : 'your browser’s site settings (the lock icon by the address)';
-  const msg = p === 'granted' ? '<b>On.</b> You will get a notification when someone posts and you are not looking at that chat. It is loud when you are mentioned or someone replies in your thread.'
+  const msg = p === 'granted' ? '<b>On.</b> You will get a notification when someone posts and you are not looking at that chat. It is loud for direct messages, when you are mentioned or when someone replies in your thread.'
     : p === 'denied' ? `<b>Blocked.</b> Loft was told no, so it can’t ask again. Turn it back on in ${where}, then reopen Loft.`
     : p === 'unsupported' ? '<b>Not supported</b> in this browser. Try the desktop app, or Chrome, Edge or Firefox.'
     : '<b>Not on yet.</b> Press the button and allow it when your computer asks.';
@@ -496,23 +504,21 @@ async function notifyTest() {
   catch (e) { toast('Could not show a notification: ' + e.message); }
 }
 function updateBadge() {
-  const total = S.topics.filter((t) => !t.archived).reduce((a, t) => a + (t.unread || 0), 0);
+  const total = [...S.topics, ...S.dms].filter((t) => !t.archived).reduce((a, t) => a + (t.unread || 0), 0);
   document.title = `${total ? `(${total}) ` : ''}${S.config.workspace}`;
   if (DESKTOP) DESKTOP.setBadge(total);
 }
 
+const subName = (t) => t.name.split('/').pop();
 function renderSidebar() {
   updateBadge();
-  $('#topic-list').innerHTML = S.topics.filter((t) => !t.archived || t.id === S.route.topicId).map((t) => `
-    <a href="${topicHref(t)}" class="topic-link ${t.id === S.route.topicId ? 'active' : ''} ${t.unread ? 'unread' : ''} ${t.archived ? 'archived' : ''}">
-      <span class="hash">#</span><span class="tname">${esc(t.name)}</span>${t.unread && t.id !== S.route.topicId ? `<span class="badge">${t.unread}</span>` : ''}
+  const list = S.topics.filter((t) => !t.archived || t.id === S.route.topicId), under = (t) => t.parent_id && list.some((p) => p.id === t.parent_id);
+  $('#topic-list').innerHTML = list.map((t) => `
+    <a href="${topicHref(t)}" class="topic-link ${under(t) ? 'sub' : ''} ${t.id === S.route.topicId ? 'active' : ''} ${t.unread ? 'unread' : ''} ${t.archived ? 'archived' : ''}">
+      <span class="hash">#</span><span class="tname">${esc(under(t) ? subName(t) : t.name)}</span>${t.parent_id || t.archived ? '' : `<button type="button" class="icon-btn sub-add" data-action="new-topic" data-parent="${t.id}" title="New subtopic in #${esc(t.name)}" aria-label="New subtopic">＋</button>`}${t.unread && t.id !== S.route.topicId ? `<span class="badge">${t.unread}</span>` : ''}
     </a>`).join('');
   renderLaterLink();
   for (const a of $$('.side-link')) a.classList.toggle('active', !S.route.topicId && a.dataset.nav === S.route.tab);
-}
-function renderTeam() {
-  const users = [...S.users].sort((a, b) => (S.online.has(b.id) - S.online.has(a.id)) || a.name.localeCompare(b.name));
-  $('#team-list').innerHTML = users.map((u) => `<div class="team-member"><span class="dot ${S.online.has(u.id) ? 'on' : ''}"></span>${esc(u.name)}${u.id === S.me.id ? ' <span style="color:var(--side-muted)">(you)</span>' : ''}${activeStatus(u) ? `<span class="team-status" title="${esc(statusTitle(u.status))}">${esc(statusLine(u.status))}</span>` : ''}</div>`).join('');
 }
 // Phone bottom bar: Chat · Notes · Ideas · Map · Calendar. Inside a topic it stays in that topic.
 const TAB_ICONS = {
@@ -524,8 +530,8 @@ const TAB_ICONS = {
 };
 function renderTabbar() {
   const bar = $('#tabbar'); if (!bar) return;
-  const t = currentTopic(); const tab = S.route.tab;
-  const home = t || topicById(S.lastTopicId) || S.topics.find((x) => !x.archived) || S.topics[0];
+  const here = currentTopic(), t = here && here.kind !== 'dm' ? here : null; const tab = S.route.tab;
+  const home = here || topicById(S.lastChatId) || S.topics.find((x) => !x.archived) || S.topics[0];
   const items = [
     ['chat', 'Chat', home ? topicHref(home) : '#/', tab === 'chat' || tab === 'pins'],
     ['notes', 'Notes', t ? topicHref(t, 'notes') : '#/notes', tab === 'notes'],
@@ -539,13 +545,15 @@ function renderHeader() {
   const t = currentTopic(); const tab = S.route.tab;
   if (!t) {
     const title = { new: '⚡ New', later: '⏰ Planned', account: 'Your account', notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar', map: '✦ Idea map' }[tab] || '';
-    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'new' ? 'Threads and mentions you haven’t seen yet' : tab === 'later' ? 'Only you can see this' : tab === 'account' ? 'Profile and settings' : tab === 'map' ? 'What you’re building, at a glance' : 'Across every topic'}</span>${tab === 'later' ? '<button class="btn primary sm" style="margin-left:auto" data-action="plan-new">+ Plan</button>' : tab === 'map' ? mapHeader() : ''}</div>`;
+    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'new' ? 'What you haven’t seen yet' : tab === 'later' ? 'Only you can see this' : tab === 'account' ? 'Profile and settings' : tab === 'map' ? 'What you’re building, at a glance' : 'Across every topic'}</span>${tab === 'later' ? '<button class="btn primary sm" style="margin-left:auto" data-action="plan-new">+ Plan</button>' : tab === 'map' ? mapHeader() : ''}</div>`;
     return;
   }
+  if (t.kind === 'dm') { $('#main-header').innerHTML = dmHeader(t); return; }
+  const up = t.parent_id && topicById(t.parent_id);
   const tabs = [['chat', 'Chat', ''], ['notes', 'Notes', t.note_count], ['ideas', 'Ideas', t.open_ideas], ['calendar', 'Calendar', t.upcoming_events], ['pins', 'Pinned', '']];
   $('#main-header').innerHTML = `
     <div class="main-title">
-      <button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>#${esc(t.name)}</h2>
+      <button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${up ? `<a class="crumb" href="${topicHref(up)}">#${esc(up.name)}</a><span class="crumb">/</span>${esc(subName(t))}` : `#${esc(t.name)}`}</h2>
       <span class="desc" data-action="edit-topic" title="Edit topic">${t.description ? esc(t.description) : 'Add a description'}</span>
       ${t.archived ? '<span class="chip">archived</span>' : ''}
       <span class="spacer"></span>
@@ -579,12 +587,13 @@ function messageHtml(m, { compact = false, ctx = 'main', showTopic = false, unre
       <button title="More reactions" data-action="react" data-id="${m.id}">☺︎</button>
       <span class="sep"></span>
       ${ctx === 'main' ? `<button title="Reply in thread" data-action="open-thread" data-id="${m.id}">↩︎</button>` : ''}
+      ${dmOf(m.topic_id) ? `<button title="Add to a topic" data-action="share-dm" data-id="${m.id}">#</button>` : ''}
       ${mine ? `<button title="Edit" data-action="edit" data-id="${m.id}">✎</button>` : ''}
       <button title="More" data-action="msg-menu" data-id="${m.id}">⋯</button>
     </div>`;
   const body = editing
     ? `<div class="edit-box"><textarea data-edit="${m.id}">${esc(S.editDraft)}</textarea><div class="row"><button class="btn sm primary" data-action="save-edit" data-id="${m.id}">Save</button><button class="btn sm" data-action="cancel-edit">Cancel</button><span class="muted small">Enter to save · Esc to cancel</span></div></div>`
-    : `${m.body && !(m.live && m.body === m.live.title) ? `<div class="body">${md(m.body)}</div>` : ''}${pollHtml(m)}${attachmentsHtml(m.attachments)}`;
+    : `${m.body && !(m.live && m.body === m.live.title) ? `<div class="body">${md(m.body)}</div>` : ''}${m.shared ? sharedHtml(m) : pollHtml(m) + attachmentsHtml(m.attachments)}`;
   const tchip = showTopic ? `<a class="chip topic-chip" href="${topicHref({ name: m.topic_name })}">#${esc(m.topic_name)}</a>` : '';
   const status = m.pending ? (m.failed
     ? `<div class="send-failed">Couldn't send. <button class="link-btn" data-action="retry-send" data-id="${m.id}">Try again</button> · <button class="link-btn" data-action="discard-send" data-id="${m.id}">Discard</button></div>` : '') : '';
@@ -593,7 +602,7 @@ function messageHtml(m, { compact = false, ctx = 'main', showTopic = false, unre
     ${left}
     <div class="msg-main">
       ${compact ? '' : `<div class="msg-head"><span class="name">${esc(authorName(m))}</span>${m.agent ? '' : statusMark(m.user.id)}${m.agent ? '<span class="ai-badge" title="An AI assistant, not ' + esc(m.user.name) + '">✦ AI</span>' : m.via_ai ? '<span class="ai-badge" title="Posted by an AI assistant on this person\'s behalf">✦ via AI</span>' : ''}<span class="time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at)}</span>${m.edited_at ? '<span class="edited" title="Edited ' + fullTime(m.edited_at) + '">(edited)</span>' : ''}${m.pinned ? '<span class="pin-badge" title="Pinned">📌 Pinned</span>' : ''}${tchip}</div>`}
-      ${m.urgent ? '<div class="urgent-line"><span class="urgent-badge" title="Marked urgent by the sender">🚨 URGENT</span></div>' : ''}${body}${liveHtml(m)}${status}${reactions}${thread}
+      ${m.urgent ? '<div class="urgent-line"><span class="urgent-badge" title="Marked urgent by the sender">🚨 URGENT</span></div>' : ''}${body}${m.shared && !editing ? '' : liveHtml(m)}${status}${reactions}${thread}
     </div>${actions}</div>`;
 }
 function messageListHtml(list, opts = {}) {
@@ -642,7 +651,7 @@ async function loadChat() {
   const t = currentTopic();
   const load = { topicId: t.id, messages: [] };
   S.chatLoad = load;
-  $('#main-body').innerHTML = `<div class="messages-wrap"><div class="messages" id="messages"><div class="empty">Loading…</div></div><button class="jump-new" id="jump-new" data-action="jump-bottom" hidden></button></div>${composerHtml('main', `Message #${t.name}`)}`;
+  $('#main-body').innerHTML = `<div class="messages-wrap"><div class="messages" id="messages"><div class="empty">Loading…</div></div><button class="jump-new" id="jump-new" data-action="jump-bottom" hidden></button></div>${composerHtml('main', t.agent ? `Ask ${dmName(t)} anything` : `Message ${t.kind === 'dm' ? dmName(t) : `#${t.name}`}`)}`;
   const form = $('#main-body form.composer'); restoreDraft(form);
   const unread = t.unread || 0;
   let r;
@@ -657,7 +666,7 @@ async function loadChat() {
   S.messages = [...byId.values()].sort((a, b) => a.id - b.id); S.hasMore = r.has_more; S.newCount = 0;
   // Where "New" goes: the first of the last `unread` messages from other people.
   S.unreadFrom = null;
-  if (unread) { let n = 0; for (let i = S.messages.length - 1; i >= 0; i--) { if (S.messages[i].user.id !== S.me.id && ++n === unread) { S.unreadFrom = S.messages[i].id; break; } } }
+  if (unread) { let n = 0; for (let i = S.messages.length - 1; i >= 0; i--) { if ((S.messages[i].user.id !== S.me.id || (t.agent && S.messages[i].agent)) && ++n === unread) { S.unreadFrom = S.messages[i].id; break; } } }
   renderMessages(true);
   const nd = $('#new-divider'); if (nd) { $('#messages').stick = false; nd.scrollIntoView({ block: 'center' }); holdAt('#new-divider'); }
   markRead();
@@ -684,7 +693,8 @@ function renderMessages(forceBottom = false) {
   const nearBottom = forceBottom || box.scrollHeight - box.scrollTop - box.clientHeight < 140;
   const prevTop = box.scrollTop;
   const t = currentTopic();
-  drawList(box, S.messages.length
+  if (t && t.kind === 'dm') drawList(box, (S.hasMore ? '<div class="load-older"><button class="btn sm" data-action="load-older">Load older messages</button></div>' : `<div class="chan-start">${dmWelcome(t)}</div>`) + messageListHtml(S.messages, { unreadFrom: S.unreadFrom }) + askHtml(t.id));
+  else drawList(box, S.messages.length
     ? (S.hasMore ? `<div class="load-older"><button class="btn sm" data-action="load-older">Load older messages</button></div>` : `<div class="chan-start"><div class="chan-icon">#</div><h3>Welcome to #${esc(t ? t.name : '')}</h3><p class="muted">${t && t.description ? esc(t.description) + ' · ' : ''}This is the very beginning of the topic.</p></div>`) + messageListHtml(S.messages, { unreadFrom: S.unreadFrom })
     : `<div class="empty chan-start"><div class="chan-icon">#</div><h3>This is the start of #${esc(t ? t.name : '')}</h3><p class="muted">${t && t.description ? esc(t.description) + '<br>' : ''}Say hi, share an idea, or start a thread.</p></div>`);
   decorate(box);
@@ -736,8 +746,8 @@ const markRead = debounce(async () => {
   const t = currentTopic();
   if (!t || S.route.tab !== 'chat' || document.visibilityState !== 'visible' || !S.messages.length) return;
   const last = S.messages[S.messages.length - 1].id;
-  t.unread = 0; renderSidebar();
-  api('POST', `/api/topics/${t.id}/read`, { last_id: last }).catch(() => {});
+  t.unread = 0; renderSidebar(); renderTeam();
+  api('POST', `/api/topics/${t.id}/read`, { last_id: last }).then(() => { if (t.kind === 'dm') refreshNewCount(); }).catch(() => {});
 }, 300);
 
 // Pending file uploads per composer, attached when the message is sent.
@@ -836,14 +846,14 @@ function formatText(form, f) {
 let SG = null;
 function updateSuggest(ta) {
   const pos = ta.selectionStart; const before = ta.value.slice(0, pos);
-  const m = before.match(/(^|[\s(])([@#])([\w.-]{0,30})$/);
+  const m = before.match(/(^|[\s(])([@#])([\w.\/-]{0,60})$/);
   if (!m) return closeSuggest();
   const [, , sym, word] = m; const w = word.toLowerCase();
   const items = sym === '@'
     ? [...S.users, ...activeAgents().filter((a) => !userByName(a)).map((a) => ({ id: -1, name: a, color: '#9a5cd0', ai: true }))].filter((u) => u.name.toLowerCase().includes(w)).sort((x, y) => x.name.toLowerCase().startsWith(w) ? -1 : y.name.toLowerCase().startsWith(w) ? 1 : 0).slice(0, 6)
       .map((u) => ({ insert: '@' + u.name, html: `${avatar(u, 'xs')}<b>${esc(u.name)}</b>${u.ai ? '<span class="muted">your own AI answers</span>' : u.id === S.me.id ? '<span class="muted">you</span>' : S.online.has(u.id) ? '<span class="on">● online</span>' : ''}` }))
     : S.topics.filter((t) => !t.archived && t.name.includes(w)).slice(0, 6).map((t) => ({ insert: '#' + t.name, html: `<span class="hash">#</span><b>${esc(t.name)}</b>${t.description ? `<span class="muted">${esc(t.description.slice(0, 40))}</span>` : ''}` }));
-  if (sym === '@' && ['everyone', 'channel', 'here'].some((k) => k.startsWith(w))) items.unshift({ insert: '@everyone', html: '<span class="avatar xs" style="background:var(--accent)">@</span><b>everyone</b><span class="muted">notify the whole team</span>' });
+  if (sym === '@' && !dmOf(S.thread && ta.closest('[data-composer="thread"]') ? S.thread.root.topic_id : S.route.topicId) && ['everyone', 'channel', 'here'].some((k) => k.startsWith(w))) items.unshift({ insert: '@everyone', html: '<span class="avatar xs" style="background:var(--accent)">@</span><b>everyone</b><span class="muted">notify the whole team</span>' });
   if (!items.length) return closeSuggest();
   const form = ta.closest('form');
   SG = { ta, items, i: SG && SG.ta === ta ? Math.min(SG.i, items.length - 1) : 0, start: pos - word.length - 1 };
@@ -879,14 +889,15 @@ function msgMenu(btn, id) {
     ${touch && m.reactions.length ? `<button data-action="who-reacted" data-id="${m.id}">👥 Who reacted</button>` : ''}
     <button data-action="open-thread" data-id="${m.parent_id || m.id}">↩︎ Reply in thread</button>
     ${m.parent_id ? '' : `<button data-action="quote" data-id="${m.id}">❝ Quote in reply</button>`}
+    ${dmOf(m.topic_id) ? `<button data-action="share-dm" data-id="${m.id}"># Add to a topic…</button>` : ''}
     <button data-action="copy-link" data-id="${m.id}">🔗 Copy link</button>
-    <button data-action="copy" data-text="${esc(m.body)}">⧉ Copy text</button>
+    <button data-action="copy" data-text="${esc(messageText(m))}">⧉ Copy text</button>
     <hr>
     <button data-action="remind" data-id="${m.id}">⏰ ${reminderFor(m.id) ? `Reminder: ${whenLabel(reminderFor(m.id).remind_at)}` : 'Remind me'}</button>
     ${m.poll && mine ? `<button data-action="poll-close" data-id="${m.id}" data-closed="${m.poll.closed ? 0 : 1}">📊 ${m.poll.closed ? 'Reopen poll' : 'End poll'}</button>` : ''}
-    <button data-action="pin" data-id="${m.id}">📌 ${m.pinned ? 'Unpin' : 'Pin to topic'}</button>
-    <button data-action="to-idea" data-id="${m.id}">💡 Turn into idea</button>
-    <button data-action="to-note" data-id="${m.id}">📝 Save to a note</button>
+    <button data-action="pin" data-id="${m.id}">📌 ${m.pinned ? 'Unpin' : dmOf(m.topic_id) ? 'Pin in this chat' : 'Pin to topic'}</button>
+    ${dmOf(m.topic_id) ? '' : `<button data-action="to-idea" data-id="${m.id}">💡 Turn into idea</button>
+    <button data-action="to-note" data-id="${m.id}">📝 Save to a note</button>`}
     ${mine ? `<hr><button data-action="edit" data-id="${m.id}">✎ Edit</button><button class="danger" data-action="delete" data-id="${m.id}">🗑 Delete</button>` : ''}`;
   document.body.appendChild(pop);
   if (touch && innerWidth <= 720) { pop.classList.add('sheet'); btn.closest('.msg').classList.add('menu-open'); return; }
@@ -929,7 +940,7 @@ async function openThread(id, flashId) {
   const panel = $('#thread-panel');
   const r = await api('GET', `/api/messages/${id}/thread`);
   S.thread = r;
-  panel.innerHTML = `<div class="thread-resize" title="Drag to resize"></div><div class="thread-head"><div><h3>Thread</h3><div class="muted">#${esc(r.root.topic_name)}</div></div><div class="thread-tools"><button class="icon-btn thread-pop" data-action="thread-popup" title="Open in a new window">⧉</button><button class="icon-btn" data-action="close-thread" title="Close">✕</button></div></div>
+  panel.innerHTML = `<div class="thread-resize" title="Drag to resize"></div><div class="thread-head"><div><h3>Thread</h3><div class="muted">${esc(placeOf(r.root))}</div></div><div class="thread-tools"><button class="icon-btn thread-pop" data-action="thread-popup" title="Open in a new window">⧉</button><button class="icon-btn" data-action="close-thread" title="Close">✕</button></div></div>
     <div class="listen-note" id="thread-listen" hidden></div>
     <div class="messages" id="thread-messages"></div>${composerHtml('thread', 'Reply…')}`;
   panel.hidden = false; applyThreadLayout();
@@ -943,7 +954,7 @@ function renderThreadMessages(forceBottom = false) {
   const box = $('#thread-messages'); if (!box || !S.thread) return;
   const nearBottom = forceBottom || box.scrollHeight - box.scrollTop - box.clientHeight < 140;
   const n = S.thread.replies.length;
-  drawList(box, messageHtml(S.thread.root, { ctx: 'thread' }) + `<div class="reply-divider">${n} ${n === 1 ? 'reply' : 'replies'}</div>` + messageListHtml(S.thread.replies, { ctx: 'thread', days: false }) + claudeTypingHtml());
+  drawList(box, messageHtml(S.thread.root, { ctx: 'thread' }) + `<div class="reply-divider">${n} ${n === 1 ? 'reply' : 'replies'}</div>` + messageListHtml(S.thread.replies, { ctx: 'thread', days: false }) + claudeTypingHtml() + askHtml(S.thread.root.topic_id, S.thread.root.id));
   decorate(box);
   if (nearBottom) stickToBottom(box, true);
   const ta = $('textarea[data-edit]', box); if (ta) ta.focus();
@@ -966,15 +977,15 @@ async function markThreadRead(rootId) {
 }
 function newItemHtml(i) {
   const r = i.root, l = i.latest, more = i.unread - 1;
-  const where = `#${esc(r.topic_name)}`;
-  const head = l.id === r.id ? `${esc(authorName(l))} mentioned you` : (i.mentioned ? `${esc(authorName(l))} mentioned you in a thread` : `${esc(authorName(l))} replied in a thread`);
-  return `<div class="new-item" data-action="open-new" data-root="${i.root_id}" data-latest="${i.latest_id}">
+  const where = i.dm ? 'Direct message' : esc(placeOf(r));
+  const head = i.dm ? `${esc(authorName(l))} wrote to you` : l.id === r.id ? `${esc(authorName(l))} mentioned you` : (i.mentioned ? `${esc(authorName(l))} mentioned you in a thread` : `${esc(authorName(l))} replied in a thread`);
+  return `<div class="new-item" data-action="open-new" data-root="${i.root_id}" data-latest="${i.latest_id}" ${i.dm ? `data-dm="${r.topic_id}"` : ''}>
     ${avatar(l.user)}
     <div class="new-main">
       <div class="new-head"><b>${head}</b>${i.mentioned ? '<span class="new-at">@ You</span>' : ''}<span class="muted">${where} · ${ago(l.created_at)}</span></div>
-      <div class="new-body">${esc(plain(l.body)).slice(0, 220)}</div>
+      <div class="new-body">${esc(plain(messageText(l)).slice(0, 220)) || (l.attachments.length ? `📎 ${esc(l.attachments[0].filename)}` : '')}</div>
       ${l.id !== r.id ? `<div class="new-root muted">On: ${esc(authorName(r))}: ${esc(plain(r.body)).slice(0, 90)}</div>` : ''}
-      ${more > 0 ? `<div class="new-more">+${more} more new ${more === 1 ? 'message' : 'messages'} in this thread</div>` : ''}
+      ${more > 0 ? `<div class="new-more">+${more} more new ${more === 1 ? 'message' : 'messages'}${i.dm ? '' : ' in this thread'}</div>` : ''}
     </div></div>`;
 }
 async function loadNew(silent = false) {
@@ -985,7 +996,7 @@ async function loadNew(silent = false) {
   S.newItems = r.items;
   box.innerHTML = catchHtml() + (r.items.length
     ? `<div class="new-bar"><span>${r.count} to catch up on${r.mentions ? ` · <b>${r.mentions}</b> ${r.mentions === 1 ? 'mention' : 'mentions'}` : ''}</span><span class="row">${catchButton()}<button class="btn sm" data-action="new-read-all">Mark all as read</button></span></div>${r.items.map(newItemHtml).join('')}`
-    : `<div class="empty"><h3>You’re all caught up</h3>Threads you’re in and anything that mentions you will show up here when you’ve missed it.${catchButton('<p>', '</p>')}</div>`);
+    : `<div class="empty"><h3>You’re all caught up</h3>Direct messages, threads you’re in and anything that mentions you will show up here when you’ve missed it.${catchButton('<p>', '</p>')}</div>`);
 }
 // The thread panel can be dragged to any width, or opened in its own window.
 const threadWidth = () => Math.min(Math.max(Number(localStorage.getItem('loft_thread_w')) || 400, 300), Math.round(window.innerWidth * 0.7));
@@ -1235,21 +1246,23 @@ function clearAllModal() {
 }
 function closeModal() { $('#modal-root').innerHTML = ''; }
 
-function topicModal(t = null) {
+function topicModal(t = null, parentId = t && t.parent_id) {
+  const hasSubs = t && S.topics.some((x) => x.parent_id === t.id);
   const m = openModal(`
     <h3>${t ? `Edit #${esc(t.name)}` : 'New topic'}</h3>
     <label>Name<input name="name" maxlength="40" required placeholder="e.g. launch-plan"></label>
     <label>What's it for?<input name="description" maxlength="300" placeholder="Optional one-liner"></label>
-    ${t ? `<label style="display:flex;flex-direction:row;gap:8px;align-items:center"><input type="checkbox" name="archived" style="width:auto" ${t.archived ? 'checked' : ''}> Archived (hidden from the sidebar)</label>` : ''}
+    ${hasSubs ? '' : `<label>Inside<select name="parent"><option value="">Nothing, it’s a main topic</option>${topicOptions(parentId, (x) => x.parent_id || (t && x.id === t.id))}</select></label>`}
+    ${t ? `<label style="display:flex;flex-direction:row;gap:8px;align-items:center"><input type="checkbox" name="archived" style="width:auto" ${t.archived ? 'checked' : ''}> Archived (hidden from the sidebar${hasSubs ? ', with its subtopics' : ''})</label>` : ''}
     <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">${t ? 'Save' : 'Create topic'}</button></div>`, { form: true });
-  if (t) { m.name.value = t.name; m.description.value = t.description; }
+  if (t) { m.name.value = subName(t); m.description.value = t.description; }
   m.onsubmit = async (e) => {
     e.preventDefault();
     try {
-      const body = { name: m.name.value, description: m.description.value };
+      const body = { name: m.name.value, description: m.description.value, parent: m.parent && m.parent.tagName === 'SELECT' ? m.parent.value || null : undefined };
       if (t) body.archived = m.archived.checked;
       const { topic } = t ? await api('PATCH', `/api/topics/${t.id}`, body) : await api('POST', '/api/topics', body);
-      S.topics = (await api('GET', '/api/topics')).topics;
+      setTopics(await api('GET', '/api/topics'));
       closeModal();
       if (!t || topic.name !== t.name) location.hash = topicHref(topic, t ? S.route.tab : 'chat');
       renderSidebar(); renderHeader();
@@ -1294,7 +1307,7 @@ function searchModal() {
   const go = (href) => () => { location.hash = href; };
   const fill = (key, name) => Object.assign(() => setText(`${input.value.replace(/\S*$/, '')}${key}:${quote(name)} `), { stay: true });
   const group = (title, rows) => { if (!rows.length) return ''; return `<div class="sr-group">${title}</div>${rows.map(([act, html, meta = '']) => { items.push(act); return `<button type="button" class="sr-item" data-i="${items.length - 1}"><span class="snip">${html}</span>${meta ? `<span class="meta">${meta}</span>` : ''}</button>`; }).join('')}`; };
-  const starts = (name, w) => name.toLowerCase().split(/[\s_-]+/).some((p) => p.startsWith(w)) || name.toLowerCase().startsWith(w);
+  const starts = (name, w) => name.toLowerCase().split(/[\s_\/-]+/).some((p) => p.startsWith(w)) || name.toLowerCase().startsWith(w);
   const topicRow = (t, act) => [act || go(topicHref(t)), `<span class="hash">#</span> ${esc(t.name)}`, t.unread ? `${t.unread} unread` : ''];
   function jumps(v) { // places that match what is typed, from what is already on this device
     const w = v.toLowerCase(), live = S.topics.filter((t) => !t.archived);
@@ -1308,7 +1321,8 @@ function searchModal() {
     if (/(^|\s)(from|in|has):/i.test(v)) return '';
     const bare = w.replace(/^[#@]/, '');
     return group('Jump to', [...live.filter((t) => w[0] !== '@' && starts(t.name, bare)).slice(0, 5).map((t) => topicRow(t)), ...PAGES.filter((p) => /^\w/.test(w) && starts(p[1], w)).map(([i, n, h]) => [go(h), `${i} ${n}`])])
-      + group('People', S.users.filter((u) => w[0] !== '#' && starts(u.name, bare)).slice(0, 4).map((u) => [Object.assign(() => setText(`from:${quote(u.name)} `), { stay: true }), esc(u.name), 'See their messages']));
+      + group('People', [...(w[0] === '#' ? [] : [...AGENT_IDS.filter((id) => dmAgents().includes(id)).map((id) => [id, agentLabel(id)]), ...S.users.filter((u) => u.id !== S.me.id).map((u) => [u.id, u.name])].filter(([, n]) => starts(n, bare)).slice(0, 4).map(([id, n]) => [go(dmHref(id)), `💬 ${esc(n)}`, 'Message'])),
+        ...S.users.filter((u) => w[0] !== '#' && starts(u.name, bare)).slice(0, 4).map((u) => [Object.assign(() => setText(`from:${quote(u.name)} `), { stay: true }), `🔎 ${esc(u.name)}`, 'Search their messages'])]);
   }
   const show = (html) => {
     box.innerHTML = html; paint();
@@ -1319,9 +1333,9 @@ function searchModal() {
     let r; try { r = await api('GET', `/api/search?q=${encodeURIComponent(v)}`); } catch (e) { return fail(e); }
     if (my !== turn || !box.isConnected) return; // something newer was typed
     const t = r.term, keep = sel; items = []; let html = jumps(input.value.trimStart());
-    html += group('Messages', r.messages.map((x) => [() => goMessage(x), hl(snip(x.body, t), t) || `📎 ${esc((x.attachments[0] || {}).filename || '')}`, `${esc(authorName(x))} in #${esc(x.topic_name)} · ${ago(x.created_at)}${x.parent_id ? ' · in a thread' : ''}`]));
-    html += group('Notes', r.notes.map((x) => [go(x.topic_name ? `#/t/${x.topic_name}/notes/${x.id}` : `#/notes/${x.id}`), `📝 ${hl(x.title, t)}`, `${x.topic_name ? '#' + esc(x.topic_name) + ' · ' : ''}${hl(snip(x.excerpt, t), t)}`]));
-    html += group('Ideas', r.ideas.map((x) => [() => { location.hash = x.topic_name ? `#/t/${x.topic_name}/ideas` : '#/ideas'; setTimeout(() => ideaModal(x), 150); }, `💡 ${hl(x.title, t)}`, `${STATUS[x.status]}${x.topic_name ? ' · #' + esc(x.topic_name) : ''}`]));
+    html += group('Messages', r.messages.map((x) => [() => goMessage(x), hl(snip(messageText(x), t), t) || `📎 ${esc((x.attachments[0] || {}).filename || '')}`, `${esc(authorName(x))} in ${esc(inPlace(x))} · ${ago(x.created_at)}${x.parent_id ? ' · in a thread' : ''}`]));
+    html += group('Notes', r.notes.map((x) => [go(x.topic_name ? `#/t/${encodeURIComponent(x.topic_name)}/notes/${x.id}` : `#/notes/${x.id}`), `📝 ${hl(x.title, t)}`, `${x.topic_name ? '#' + esc(x.topic_name) + ' · ' : ''}${hl(snip(x.excerpt, t), t)}`]));
+    html += group('Ideas', r.ideas.map((x) => [() => { location.hash = x.topic_name ? `#/t/${encodeURIComponent(x.topic_name)}/ideas` : '#/ideas'; setTimeout(() => ideaModal(x), 150); }, `💡 ${hl(x.title, t)}`, `${STATUS[x.status]}${x.topic_name ? ' · #' + esc(x.topic_name) : ''}`]));
     sel = Math.min(keep, Math.max(0, items.length - 1));
     show(html || `<p class="muted small" style="padding:10px 12px">No results for “${esc(v)}”.</p>`);
   }, 180);
@@ -1417,14 +1431,14 @@ document.addEventListener('click', async (e) => {
   try {
     switch (a) {
       case 'open-search': return searchModal();
-      case 'new-topic': return topicModal();
+      case 'new-topic': e.preventDefault(); return topicModal(null, Number(el.dataset.parent) || null);
       case 'edit-topic': return topicModal(currentTopic());
       case 'connect-ai': return connectAiModal();
-      case 'agent-toggle': { const id = el.dataset.agent; const r = await DESKTOP.agentEnable(id, el.checked); S.agents[id].enabled = r.enabled; $('#agents-local').outerHTML = agentsLocalHtml(); return toast(r.enabled ? `✦ Your ${agentLabel(id)} will answer when you write @${id}` : `@${id} is off`); }
+      case 'agent-toggle': { const id = el.dataset.agent; const r = await DESKTOP.agentEnable(id, el.checked); S.agents[id].enabled = r.enabled; $('#agents-local').outerHTML = agentsLocalHtml(); renderTeam(); asksChanged(S.asks); return toast(r.enabled ? `✦ Your ${agentLabel(id)} will answer when you write @${id}` : `@${id} is off`); }
       case 'forget-ai': await api('DELETE', `/api/me/ai/${el.dataset.id}`); return refreshAiStatus();
       case 'msg-menu': return msgMenu(el, id);
       case 'copy-link': { const m = findMsg(id); await navigator.clipboard.writeText(`${location.origin}/#/m/${m.id}`).catch(() => {}); return toast('Link copied'); }
-      case 'quote': { const m = findMsg(id); const ta = $('#main-body form.composer textarea'); if (!ta) return; ta.value = `${m.body.split('\n').map((l) => '> ' + l).join('\n')}\n\n${ta.value}`; autoresize(ta); ta.focus(); renderPending(ta.closest('form')); return; }
+      case 'quote': { const x = findMsg(id), m = { body: messageText(x) }; const ta = $('#main-body form.composer textarea'); if (!ta) return; ta.value = `${m.body.split('\n').map((l) => '> ' + l).join('\n')}\n\n${ta.value}`; autoresize(ta); ta.focus(); renderPending(ta.closest('form')); return; }
       case 'retry-send': { const m = allLocal().find((x) => x.id === id); if (m) { m.failed = false; renderMessages(); renderThreadMessages(); postPending(m); } return; }
       case 'discard-send': { const m = allLocal().find((x) => x.id === id); if (m) { replaceLocal(m.id, null); const ta = $(m.kind === 'thread' ? '#thread-panel textarea' : '#main-body form.composer textarea'); if (ta && !ta.value) { ta.value = m.body; autoresize(ta); } } return; }
       case 'jump-bottom': { const box = $('#messages'); S.newCount = 0; box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' }); return; }
@@ -1438,7 +1452,7 @@ document.addEventListener('click', async (e) => {
       case 'reveal-key': $('#secret').textContent = S.token; return;
       case 'copy': await navigator.clipboard.writeText(el.dataset.text); return toast('Copied');
       case 'notify-open': return notifyModal();
-      case 'open-new': return openThread(Number(el.dataset.root), Number(el.dataset.latest)).catch(fail);
+      case 'open-new': if (el.dataset.dm) { const d = dmOf(Number(el.dataset.dm)); if (d) location.hash = topicHref(d); return; } return openThread(Number(el.dataset.root), Number(el.dataset.latest)).catch(fail);
       case 'new-read-all': return api('POST', '/api/new/read', {}).then(() => loadNew(true)).catch(fail);
       case 'who-reacted': { $$('.msg-menu').forEach((p) => p.remove()); $$('.msg.menu-open').forEach((x) => x.classList.remove('menu-open')); return whoReacted(id); }
       case 'theme-pick': { window.loftTheme.set(el.dataset.theme); $$('.theme-card').forEach((c) => c.classList.toggle('on', c.dataset.theme === el.dataset.theme)); return; }
@@ -1478,8 +1492,8 @@ document.addEventListener('click', async (e) => {
         return api('POST', `/api/messages/${id}/reactions`, { emoji });
       }
       case 'pin': { const m = findMsg(id); await api('PATCH', `/api/messages/${id}`, { pinned: !m.pinned }); return toast(m.pinned ? 'Unpinned' : 'Pinned'); }
-      case 'to-idea': { const m = findMsg(id); const first = m.body.split('\n')[0].replace(/[#*_`>]/g, '').trim(); return ideaModal(null, { title: first.slice(0, 120), body: m.body.length > first.length ? m.body : '', topic_id: m.topic_id, source_message_id: m.id }); }
-      case 'to-note': return toNoteModal(findMsg(id));
+      case 'to-idea': { const x = findMsg(id), m = { ...x, body: messageText(x) }; const first = m.body.split('\n')[0].replace(/[#*_`>]/g, '').trim(); return ideaModal(null, { title: first.slice(0, 120), body: m.body.length > first.length ? m.body : '', topic_id: m.topic_id, source_message_id: m.id }); }
+      case 'to-note': { const m = findMsg(id); return toNoteModal({ ...m, body: messageText(m) }); }
       case 'edit': { const m = findMsg(id); S.editingId = id; S.editDraft = m.body; renderMessages(); renderThreadMessages(); return; }
       case 'cancel-edit': S.editingId = null; renderMessages(); renderThreadMessages(); return;
       case 'save-edit': return saveEdit(id);
