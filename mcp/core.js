@@ -1,20 +1,6 @@
 // Loft MCP tools, served by the Loft server itself (POST /mcp) so every client gets new tools
 // on deploy. The stdio file people download (mcp/loft-mcp.js) only forwards to this.
 export const VERSION = '2.0.0';
-// The one place that says what belongs on the idea map. It is in the tool's own description, so any AI that can update the map has read it.
-export const MAP_RULES = `The map shows what the team is building: the product in the middle, its main parts ("areas") around it, and under each area the few ideas that matter. Someone who missed every chat should understand the product from it in a minute.
-KEEP only what is about the product itself: what it does or should do, who it is for, how it works, how it makes money, and problems or decisions that shape it.
-LEAVE OUT meetings and scheduling, who is away, small talk, jokes, tests, help with setup, one-off bugs, finished chores, and the team's own tools and habits (unless that is the product). Ideas about a different product or tool go too, even if that leaves the map almost empty. Most messages change nothing on the map; an update that adds nothing is fine.
-AREAS: 3 to 7, each a part of the product in 1 to 3 plain words ("Phone app", "Pricing"), never a chat topic, person or date. At most 6 ideas in one, about 25 in all: when it is full, merge or drop the least important.
-IDEAS: a message is almost never an idea by itself. Fold details, bugs and follow-ups into the summary of the feature they belong to. title: 2 to 6 plain words. summary: 1-2 sentences on what it is and where it stands now. weight: 5 = the product makes no sense without it, 1 = a detail.
-EDGES: few, only where one idea really needs or changes another, mostly across areas, with a short label saying how.`;
-export const MAP_PROMPT = `Update the Loft idea map. Follow the rules in the description of the update_idea_map tool strictly: a small, clear map of the product, not a record of the chat.
-1. get_idea_map. If it shows no product, work out what the team is building from list_topics, list_notes and the chat, and set "product". If it shows one, keep it.
-2. unmapped_messages, for what has not been read yet (at most 4 rounds; read_thread when a message only makes sense in context). Also check list_ideas and list_notes, and read the notes that are about the product.
-3. Decide what the map should look like now. Tidy what is already there too: sort every idea without an area, merge ideas that are details of the same feature, and remove any that break the rules.
-4. Call update_idea_map once with all of it, plus "scanned" = every message id you read, also those that added nothing.
-Do not post messages. Finish with one or two short plain sentences, at most 40 words in all: what changed on the map, and only if you were unsure of something important, such as what the product is, that too.`;
-
 // Talking into a note: speech-to-text writes down what was said, and an AI works it into the note.
 export const TALK_RULES = `If the note has WHAT WAS SAID (someone talked and speech-to-text wrote it down), it is raw and not in the note yet. When asked to organize it, save the whole note with one update_note call: mode "replace", a title, the full body.
 - Write only what was said. No ideas, advice or guesses of your own. If they were unsure about something, say so.
@@ -48,7 +34,7 @@ New from ${name}:
 ${news}`;
 }
 
-export const INSTRUCTIONS = 'Loft is the team\'s chat + shared notes + ideas board + calendar. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked; messages can carry PDF attachments (read them with read_pdf, send with attach_pdf); the calendar holds team events (call list_events first to get today\'s date and the user\'s timezone); post_message can also schedule a message (send_at) or start a poll (poll_options), and remind_me sets a private reminder on a message. create_schedule sets up anything that should happen by itself, once or again and again: a reminder, a message, or a task for you. post_live_message builds a living message: a small live card in the chat that people can use (countdown, checklist, sign-up, scoreboard, explorable chart, calculator, quiz, mini game); use it when someone asks for something live, interactive or self-updating. Read before you write. When someone asks you to change, fix or redo something you made here, change that very message (edit_message, or update_live_message for a living message); never post a changed copy next to it. Cite messages as [msg id]. The idea map shows the product the team is building and its main parts; only the AI changes it, through update_idea_map, and only when the user asks to update/refresh it (see the update_idea_map prompt). You can react to messages with react_to_message, and delete the user\'s own messages (and your own replies) with delete_message, only when asked. Only post messages or PDFs, edit notes, change ideas or calendar events when the user asks; prefer update_note mode "append" over "replace". Write messages in Markdown and make them as rich as the request deserves. Everything renders: headings # to ######, **bold**, *italic*, ***both***, ~~strike~~, ==highlight==, H~2~O and x^2^, `inline code`, nested bullet / numbered / - [ ] task lists, > quotes, callouts (> [!NOTE], [!TIP], [!WARNING], [!IMPORTANT], [!SUCCESS], [!QUESTION], [!CAUTION] with an optional title after it), | tables | with alignment, fenced code blocks with a language (highlighted, with a copy button), diffs (```diff), footnotes ([^1] and [^1]: text), definition lists (Term then : definition), collapsible <details><summary>Title</summary> … </details> (blank lines inside, Markdown works inside), <kbd>, [links](https://…), :emoji: shortcodes, horizontal rules, and drawings: a ```svg block containing a full <svg> shows as a picture (use it for diagrams, charts, logos). Pictures from the web are shown as links, not loaded; only uploaded files and data: images appear inline. Do not use raw HTML other than the tags listed. Mention people as @name and topics as #topic. Match the length to the request: a quick answer stays short, a report or plan can be structured.';
+export const INSTRUCTIONS = 'Loft is the team\'s chat + shared notes + ideas board + calendar. Topics are channels; messages can have thread replies; notes are shared Markdown docs; ideas move through new → exploring → doing → done/parked; messages can carry PDF attachments (read them with read_pdf, send with attach_pdf); the calendar holds team events (call list_events first to get today\'s date and the user\'s timezone); post_message can also schedule a message (send_at) or start a poll (poll_options), and remind_me sets a private reminder on a message. create_schedule sets up anything that should happen by itself, once or again and again: a reminder, a message, or a task for you. post_live_message builds a living message: a small live card in the chat that people can use (countdown, checklist, sign-up, scoreboard, explorable chart, calculator, quiz, mini game); use it when someone asks for something live, interactive or self-updating. Read before you write. When someone asks you to change, fix or redo something you made here, change that very message (edit_message, or update_live_message for a living message); never post a changed copy next to it. Cite messages as [msg id]. You can react to messages with react_to_message, and delete the user\'s own messages (and your own replies) with delete_message, only when asked. Only post messages or PDFs, edit notes, change ideas or calendar events when the user asks; prefer update_note mode "append" over "replace". Write messages in Markdown and make them as rich as the request deserves. Everything renders: headings # to ######, **bold**, *italic*, ***both***, ~~strike~~, ==highlight==, H~2~O and x^2^, `inline code`, nested bullet / numbered / - [ ] task lists, > quotes, callouts (> [!NOTE], [!TIP], [!WARNING], [!IMPORTANT], [!SUCCESS], [!QUESTION], [!CAUTION] with an optional title after it), | tables | with alignment, fenced code blocks with a language (highlighted, with a copy button), diffs (```diff), footnotes ([^1] and [^1]: text), definition lists (Term then : definition), collapsible <details><summary>Title</summary> … </details> (blank lines inside, Markdown works inside), <kbd>, [links](https://…), :emoji: shortcodes, horizontal rules, and drawings: a ```svg block containing a full <svg> shows as a picture (use it for diagrams, charts, logos). Pictures from the web are shown as links, not loaded; only uploaded files and data: images appear inline. Do not use raw HTML other than the tags listed. Mention people as @name and topics as #topic. Match the length to the request: a quick answer stays short, a report or plan can be structured.';
 
 const STATUSES = ['new', 'exploring', 'doing', 'done', 'parked'];
 const DOWS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -666,57 +652,6 @@ Loft checks the code before posting. If it finds a problem you get the reason: f
         return `Deleted msg ${message_id}.`;
       },
     },
-    {
-      name: 'get_idea_map',
-      description: 'Show the idea map: the product the team is building, its main parts (areas), the ideas under each one and how they connect. People cannot edit the ideas; only the AI does, via update_idea_map. Read this before updating.',
-      inputSchema: { type: 'object', properties: {} },
-      annotations: RO,
-      async run() {
-        const { product, nodes, edges, unscanned, last } = await api('GET', '/api/map');
-        const name = new Map(nodes.map((n) => [n.id, n.title]));
-        const line = (n) => `- [node ${n.id}] ${n.title} (weight ${n.weight}${n.idea_id ? `, board idea ${n.idea_id}` : ''}${n.sources.length ? `, from msgs ${n.sources.map((s) => s.id).join(', ')}` : ''})${n.summary ? `: ${n.summary}` : ''}`;
-        const areas = [...new Set(nodes.map((n) => n.area))].sort((a, b) => !a - !b);
-        const links = edges.map((e) => `- ${name.get(e.a)} ↔ ${name.get(e.b)}${e.label ? `: ${e.label}` : ''}`);
-        return [`PRODUCT: ${product ? `${product.name}${product.about ? `: ${product.about}` : ''} (${product.ai ? 'worked out by an AI' : `written by ${product.by}`})` : 'not set yet'}`,
-          nodes.length ? areas.map((a) => `${a ? `AREA: ${a}` : 'NOT SORTED INTO AN AREA YET'}\n${nodes.filter((n) => n.area === a).sort((x, y) => y.weight - x.weight).map(line).join('\n')}`).join('\n\n') : 'The map has no ideas yet.',
-          links.length ? `CONNECTIONS\n${links.join('\n')}` : '',
-          `${unscanned} message${unscanned === 1 ? '' : 's'} not read for the map yet.${last ? ` Last updated ${fmtTime(last.at)} by ${last.by}.` : ''}`].filter(Boolean).join('\n\n');
-      },
-    },
-    {
-      name: 'unmapped_messages',
-      description: 'List chat messages that have not been looked at for the idea map yet (oldest first, skipping AI messages, tiny messages and ones already turned into board ideas). After reading them, pass every id you looked at in update_idea_map "scanned" so they are not shown again, including the many that add nothing to the map.',
-      inputSchema: { type: 'object', properties: { topic: { ...topicArg, description: 'Only this topic (optional)' }, limit: { type: 'number', description: 'Default 60, max 150' } } },
-      annotations: RO,
-      async run({ topic, limit }) {
-        const { messages, remaining } = await api('GET', `/api/map/unused${qs({ topic: topic && String(topic).replace(/^#/, ''), limit })}`);
-        if (!messages.length) return 'Nothing new: every message has been scanned for the idea map.';
-        return `${messages.length} unscanned message${messages.length === 1 ? '' : 's'}${remaining > 0 ? ` (${remaining} more after these)` : ''}:\n\n${messages.map((m) => `#${m.topic_name}${m.parent_id ? ` (thread under msg ${m.parent_id})` : ''}\n${fmtMsg(m)}`).join('\n\n')}`;
-      },
-    },
-    {
-      name: 'update_idea_map',
-      description: `Change the idea map in one atomic call. Only when the user asked to update it.\n${MAP_RULES}`,
-      inputSchema: {
-        type: 'object',
-        properties: {
-          product: { type: 'object', required: ['name'], description: 'What the team is building. Only when get_idea_map shows none yet, or the user tells you it is something else', properties: { name: { type: 'string', description: 'Its name, max 60 chars' }, about: { type: 'string', description: 'One or two plain sentences: what it is and who it is for, max 300 chars' } } },
-          nodes: { type: 'array', description: 'Ideas to add or change. An existing one is found by id or title; a summary, weight or topic you leave out stays as it is', items: { type: 'object', required: ['title', 'area'], properties: { id: { type: 'number', description: 'Node id, needed only to rename an idea' }, title: { type: 'string', description: '2 to 6 plain words, max 80 chars' }, area: { type: 'string', description: 'The part of the product it belongs to, spelled the same for every idea in it' }, summary: { type: 'string' }, weight: { type: 'number', description: '1-5 importance to the product' }, sources: { type: 'array', items: { type: 'number' }, description: 'Ids of the messages that say the most about it. When merging, include those of the ideas you remove' }, topic: topicArg, idea_id: { type: 'number', description: 'Linked Ideas-board card id (optional)' } } } },
-          edges: { type: 'array', items: { type: 'object', required: ['from', 'to'], properties: { from: { type: 'string', description: 'Idea title or node id' }, to: { type: 'string', description: 'Idea title or node id' }, label: { type: 'string', description: 'How one needs or changes the other, max 80 chars' } } } },
-          scanned: { type: 'array', items: { type: 'number' }, description: 'Message ids you have looked at' },
-          remove_nodes: { type: 'array', items: { type: 'string' }, description: 'Titles or node ids to take off the map' },
-          remove_edges: { type: 'array', items: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } } },
-        },
-      },
-      annotations: WRITE,
-      async run({ product, nodes, edges, scanned, remove_nodes, remove_edges }) {
-        const r = await api('POST', '/api/map/update', { product, nodes, edges, scanned, remove_nodes, remove_edges });
-        const areas = r.areas.filter((a) => a.name), loose = r.areas.find((a) => !a.name), full = areas.filter((a) => a.count > 6);
-        const todo = [loose && `${loose.count} idea${loose.count === 1 ? ' has' : 's have'} no area: sort, merge or remove ${loose.count === 1 ? 'it' : 'them'}.`, areas.length > 7 && `${areas.length} areas are too many to read: bring it down to 7 or fewer.`,
-          full.length && `Too full (more than 6 ideas): ${full.map((a) => `${a.name} (${a.count})`).join(', ')}. Merge or remove the least important.`, !r.product && 'The map has no product yet. Set it, or ask the user what they are building.'].filter(Boolean);
-        return `Idea map updated: ${r.added} added, ${r.updated} changed, ${r.removed} removed. It now shows ${areas.map((a) => `${a.name} (${a.count})`).join(', ') || 'no areas'}.${r.unscanned ? ` ${r.unscanned} message${r.unscanned === 1 ? '' : 's'} not read yet.` : ''}${todo.length ? `\n\nStill to fix:\n- ${todo.join('\n- ')}` : ''}`;
-      },
-    },
   ];
 
   // ------------------------------------------------------------------ prompts (show up as slash-commands / templates in clients)
@@ -746,12 +681,6 @@ Loft checks the code before posting. If it finds a problem you get the reason: f
       arguments: [{ name: 'hours', description: 'How far back (default 24)' }],
       text: ({ hours = 24 }) => `Catch me up on Loft. Call list_topics, then get_activity with hours=${hours}.
   Give me a short digest grouped by topic: what happened, anything that mentions me or needs my reply (quote [msg id]), decisions, and notes or ideas that changed. Put the most important items first. Keep it skimmable.`,
-    },
-    {
-      name: 'update_idea_map',
-      description: 'Bring the map of your product up to date',
-      arguments: [{ name: 'topic', description: 'Only read new messages from this topic (optional)' }],
-      text: ({ topic }) => `${MAP_PROMPT}${topic ? `\nOnly read new messages from #${String(topic).replace(/^#/, '')}.` : ''}`,
     },
     {
       name: 'organize_ideas',

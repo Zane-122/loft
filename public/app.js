@@ -384,7 +384,6 @@ function handleEvent(ev) {
       if (inView) upsert(S.ideas, ev.idea); else S.ideas = S.ideas.filter((x) => x.id !== ev.idea.id);
       renderBoard(); refreshTopics(); break;
     }
-    case 'map.changed': case 'map.status': if (S.route.tab === 'map') mapEvent(ev); break;
     case 'calendar.changed': case 'calendar.deleted':
       if (S.route.tab === 'calendar') reloadCalendar();
       break;
@@ -397,7 +396,7 @@ function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
   if (parts[0] === 't' && parts[1]) return { topic: parts[1].toLowerCase(), tab: parts[2] || 'chat', noteId: parts[3] ? Number(parts[3]) : null };
   if (parts[0] === 'dm' && parts[1]) return { dm: parts[1].toLowerCase(), topic: null, tab: parts[2] === 'pins' ? 'pins' : 'chat', noteId: null };
-  if (['new', 'later', 'account', 'notes', 'ideas', 'pins', 'calendar', 'map'].includes(parts[0])) return { topic: null, tab: parts[0], noteId: parts[1] ? Number(parts[1]) : null };
+  if (['new', 'later', 'account', 'notes', 'ideas', 'pins', 'calendar'].includes(parts[0])) return { topic: null, tab: parts[0], noteId: parts[1] ? Number(parts[1]) : null };
   return null;
 }
 const EVERYONE = ['everyone', 'channel', 'here'];
@@ -448,7 +447,6 @@ async function onRoute() {
     else if (r.tab === 'ideas') { if (!sameView) await loadIdeas(); }
     else if (r.tab === 'pins') { if (!sameView) await loadPins(); }
     else if (r.tab === 'calendar') { if (!sameView) await loadCalendar(); }
-    else if (r.tab === 'map') { if (!sameView) await loadMap(); }
   } catch (e) { fail(e); }
 }
 // After a reconnect, force the current view to reload (events may have been missed).
@@ -531,7 +529,6 @@ const TAB_ICONS = {
   chat: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H11l-4.2 3.6a.5.5 0 0 1-.8-.4V16h-.5A2.5 2.5 0 0 1 4 13.5z"/>',
   notes: '<path d="M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
   ideas: '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V17h5v-1.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/>',
-  map: '<circle cx="6" cy="7" r="2.2"/><circle cx="18" cy="6" r="2.2"/><circle cx="12" cy="18" r="2.6"/><path d="M7.8 8.2l3 7.6M16.6 7.8l-3.6 8.2M8.2 6.8l7.6-.6"/>',
   calendar: '<rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M8.5 3v4M15.5 3v4"/>',
 };
 function renderTabbar() {
@@ -542,16 +539,15 @@ function renderTabbar() {
     ['chat', 'Chat', home ? topicHref(home) : '#/', tab === 'chat' || tab === 'pins'],
     ['notes', 'Notes', t ? topicHref(t, 'notes') : '#/notes', tab === 'notes'],
     ['ideas', 'Ideas', t ? topicHref(t, 'ideas') : '#/ideas', tab === 'ideas'],
-    ['map', 'Map', '#/map', tab === 'map'],
     ['calendar', 'Calendar', t ? topicHref(t, 'calendar') : '#/calendar', tab === 'calendar'],
   ];
-  bar.innerHTML = items.map(([k, label, href, on]) => `<a class="tb ${on ? 'on' : ''}" href="${href}"><svg viewBox="0 0 24 24" width="25" height="25" fill="${on && k !== 'map' ? 'currentColor' : 'none'}" fill-opacity=".14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${TAB_ICONS[k]}</svg><span>${label}</span></a>`).join('');
+  bar.innerHTML = items.map(([k, label, href, on]) => `<a class="tb ${on ? 'on' : ''}" href="${href}"><svg viewBox="0 0 24 24" width="25" height="25" fill="${on ? 'currentColor' : 'none'}" fill-opacity=".14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${TAB_ICONS[k]}</svg><span>${label}</span></a>`).join('');
 }
 function renderHeader() {
   const t = currentTopic(); const tab = S.route.tab;
   if (!t) {
-    const title = { new: '⚡ New', later: '⏰ Planned', account: 'Your account', notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar', map: '✦ Idea map' }[tab] || '';
-    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'new' ? 'What you haven’t seen yet' : tab === 'later' ? 'Only you can see this' : tab === 'account' ? 'Profile and settings' : tab === 'map' ? 'What you’re building, at a glance' : 'Across every topic'}</span>${tab === 'later' ? '<button class="btn primary sm" style="margin-left:auto" data-action="plan-new">+ Plan</button>' : tab === 'map' ? mapHeader() : ''}</div>`;
+    const title = { new: '⚡ New', later: '⏰ Planned', account: 'Your account', notes: '📝 All notes', ideas: '💡 Ideas board', pins: '📌 Pinned messages', calendar: '📅 Team calendar' }[tab] || '';
+    $('#main-header').innerHTML = `<div class="main-title" style="padding-bottom:12px"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2>${title}</h2><span class="desc" style="cursor:default">${tab === 'new' ? 'What you haven’t seen yet' : tab === 'later' ? 'Only you can see this' : tab === 'account' ? 'Profile and settings' : 'Across every topic'}</span>${tab === 'later' ? '<button class="btn primary sm" style="margin-left:auto" data-action="plan-new">+ Plan</button>' : ''}</div>`;
     return;
   }
   if (t.kind === 'dm') { $('#main-header').innerHTML = dmHeader(t); return; }
@@ -1244,7 +1240,7 @@ function themeGrid() {
 }
 function clearAllModal() {
   const m = openModal(`<h3 style="color:#e5484d">Wipe all content</h3>
-    <p style="line-height:1.5;margin:0 0 10px">This permanently deletes <b>every message, attachment, note, idea, calendar event and the idea map, for everyone</b>. Accounts, sign-in keys, AI connections and the topics themselves are kept. It cannot be undone.</p>
+    <p style="line-height:1.5;margin:0 0 10px">This permanently deletes <b>every message, attachment, note, idea and calendar event, for everyone</b>. Accounts, sign-in keys, AI connections and the topics themselves are kept. It cannot be undone.</p>
     <label>Type <b>DELETE</b> to confirm<input name="c" autocomplete="off"></label>
     <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" style="background:#e5484d" disabled>Delete everything</button></div>`, { form: true });
   const go = $('button.primary', m); m.c.oninput = () => { go.disabled = m.c.value.trim() !== 'DELETE'; };
@@ -1309,7 +1305,7 @@ function searchModal() {
   const snip = (text, t) => { const i = Math.max(0, text.toLowerCase().indexOf(t.toLowerCase())); return text.slice(Math.max(0, i - 40), i + 120).replace(/\s+/g, ' '); };
   const paint = () => $$('.sr-item', m).forEach((el, i) => { el.classList.toggle('sel', i === sel); if (i === sel) el.scrollIntoView({ block: 'nearest' }); });
   const setText = (v) => { input.value = v; input.focus(); input.setSelectionRange(v.length, v.length); run(); };
-  const PAGES = [['⚡', 'New', '#/new'], ['⏰', 'Planned', '#/later'], ['📝', 'All notes', '#/notes'], ['💡', 'Ideas board', '#/ideas'], ['✦', 'Idea map', '#/map'], ['📅', 'Calendar', '#/calendar'], ['📌', 'Pinned', '#/pins'], ['⚙️', 'Account and settings', '#/account']];
+  const PAGES = [['⚡', 'New', '#/new'], ['⏰', 'Planned', '#/later'], ['📝', 'All notes', '#/notes'], ['💡', 'Ideas board', '#/ideas'], ['📅', 'Calendar', '#/calendar'], ['📌', 'Pinned', '#/pins'], ['⚙️', 'Account and settings', '#/account']];
   const go = (href) => () => { location.hash = href; };
   const fill = (key, name) => Object.assign(() => setText(`${input.value.replace(/\S*$/, '')}${key}:${quote(name)} `), { stay: true });
   const group = (title, rows) => { if (!rows.length) return ''; return `<div class="sr-group">${title}</div>${rows.map(([act, html, meta = '']) => { items.push(act); return `<button type="button" class="sr-item" data-i="${items.length - 1}"><span class="snip">${html}</span>${meta ? `<span class="meta">${meta}</span>` : ''}</button>`; }).join('')}`; };

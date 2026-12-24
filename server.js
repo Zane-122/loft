@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createMcp, MAP_PROMPT, organizePrompt, dmPrompt } from './mcp/core.js';
+import { createMcp, organizePrompt, dmPrompt } from './mcp/core.js';
 import { markdownToPdf } from './pdf.js';
 import { createApns } from './push.js';
 import { applyOp, framePage, liveProblem, LIVE_CSP, LIVE_MAX } from './live.js';
@@ -1441,7 +1441,7 @@ route('GET', '/api/new', ({ user }) => {
   const full = items.map((i) => ({ ...i, root: byId.get(i.root_id), latest: byId.get(i.latest_id) })).filter((i) => i.root && i.latest);
   return { items: full, count: full.length, mentions: full.filter((i) => i.mentioned).length, dms: full.filter((i) => i.dm).length };
 });
-// Owner-only: permanently delete all content for everyone: messages, attachments, notes, ideas, calendar events and the idea map.
+// Owner-only: permanently delete all content for everyone: messages, attachments, notes, ideas and calendar events.
 // Kept: accounts (names, colours, sign-in keys, AI connections) and the topics themselves.
 route('POST', '/api/admin/clear-messages', ({ user, body, viaAi }) => {
   if (viaAi) fail(403, 'Only you can do this, not an AI');
@@ -1451,7 +1451,9 @@ route('POST', '/api/admin/clear-messages', ({ user, body, viaAi }) => {
   for (const f of q('SELECT * FROM files').all()) removeFile(f);
   const n = q('SELECT COUNT(*) c FROM messages').get().c;
   q('DELETE FROM messages').run();
-  for (const t of ['note_talks', 'notes', 'ideas', 'idea_votes', 'cal_events', 'map_edges', 'map_scanned', 'map_nodes', 'map_meta', 'scheduled', 'schedules']) q(`DELETE FROM ${t}`).run();
+  // The map_ tables are left over in workspaces that had the idea map, which is gone.
+  const old = q("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('map_edges', 'map_scanned', 'map_nodes', 'map_meta')").all().map((t) => t.name);
+  for (const t of ['note_talks', 'notes', 'ideas', 'idea_votes', 'cal_events', 'scheduled', 'schedules', ...old]) q(`DELETE FROM ${t}`).run();
   q('DELETE FROM reads').run(); q('DELETE FROM thread_reads').run(); q('DELETE FROM new_state').run();
   broadcast('messages.cleared', {});
   return { ok: true, deleted: n };
@@ -1661,175 +1663,6 @@ function runTalks() {
     if (t.text.trim()) setTalk(t.id, { state: 'waiting' }); else dropLeftover(t);
   }
 }
-
-// ---------------------------------------------------------------- idea map (read-only for people; the AI maintains it)
-db.exec(`CREATE TABLE IF NOT EXISTS map_nodes (
-  id INTEGER PRIMARY KEY,
-  title TEXT NOT NULL,
-  summary TEXT NOT NULL DEFAULT '',
-  topic_id INTEGER REFERENCES topics(id) ON DELETE SET NULL,
-  weight INTEGER NOT NULL DEFAULT 3,
-  sources TEXT NOT NULL DEFAULT '[]',
-  idea_id INTEGER REFERENCES ideas(id) ON DELETE SET NULL,
-  agent TEXT,
-  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_map_title ON map_nodes(title COLLATE NOCASE);
-CREATE TABLE IF NOT EXISTS map_edges (
-  id INTEGER PRIMARY KEY,
-  a INTEGER NOT NULL REFERENCES map_nodes(id) ON DELETE CASCADE,
-  b INTEGER NOT NULL REFERENCES map_nodes(id) ON DELETE CASCADE,
-  weight INTEGER NOT NULL DEFAULT 3,
-  label TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
-  UNIQUE (a, b)
-);
-CREATE TABLE IF NOT EXISTS map_scanned (
-  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-  scanned_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS map_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);`);
-// The map is the product in the middle, its parts ("areas") around it, and the ideas under each part. '' = not sorted yet.
-if (!hasColumn('map_nodes', 'area')) db.exec("ALTER TABLE map_nodes ADD COLUMN area TEXT NOT NULL DEFAULT ''");
-const metaGet = (k) => { const r = q('SELECT v FROM map_meta WHERE k = ?').get(k); try { return r ? JSON.parse(r.v) : null; } catch { return null; } };
-const metaSet = (k, v) => q('INSERT INTO map_meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(k, JSON.stringify(v));
-const MAP_MIN_BODY = 20; // shorter messages ("ok", "lol") are not worth scanning
-const UNUSED_SQL = `FROM messages m JOIN users u ON u.id = m.user_id JOIN topics t ON t.id = m.topic_id
-  WHERE t.kind = 'topic' AND m.via_ai = 0 AND length(m.body || COALESCE(json_extract(m.shared, '$.body'), '')) >= ${MAP_MIN_BODY}
-    AND NOT EXISTS (SELECT 1 FROM map_scanned s WHERE s.message_id = m.id)
-    AND NOT EXISTS (SELECT 1 FROM ideas i WHERE i.source_message_id = m.id)`;
-const unscannedCount = (topicId) => q(`SELECT COUNT(*) c ${UNUSED_SQL}${topicId ? ' AND m.topic_id = ?' : ''}`).get(...(topicId ? [topicId] : [])).c;
-const clamp15 = (v, d) => (v == null || v === '' ? d : Math.min(5, Math.max(1, Math.round(Number(v)) || d)));
-function mapNodesOut(rows) {
-  const srcIds = [...new Set(rows.flatMap((r) => JSON.parse(r.sources || '[]')))];
-  const msgs = srcIds.length ? q(`SELECT m.id, m.body || COALESCE(json_extract(m.shared, '$.body'), '') AS body, m.created_at, m.topic_id, u.name AS user_name FROM messages m JOIN users u ON u.id = m.user_id JOIN topics t ON t.id = m.topic_id WHERE t.kind = 'topic' AND m.id IN (${srcIds.map(() => '?').join(',')})`).all(...srcIds) : [];
-  const byId = new Map(msgs.map((m) => [m.id, m]));
-  return rows.map((n) => ({
-    id: n.id, title: n.title, summary: n.summary, area: n.area, topic_id: n.topic_id, topic_name: n.topic_name || null, weight: n.weight,
-    idea_id: n.idea_id || null, idea_status: n.idea_status || null, agent: n.agent || null, by: n.by_name || null,
-    created_at: n.created_at, updated_at: n.updated_at,
-    sources: JSON.parse(n.sources || '[]').map((id) => byId.get(id)).filter(Boolean).slice(-8)
-      .map((m) => ({ id: m.id, user: m.user_name, topic_id: m.topic_id, excerpt: m.body.replace(/\s+/g, ' ').slice(0, 180), created_at: m.created_at })),
-  }));
-}
-const MAP_NODE_SELECT = `SELECT n.*, t.name AS topic_name, u.name AS by_name, i.status AS idea_status FROM map_nodes n
-  LEFT JOIN topics t ON t.id = n.topic_id LEFT JOIN users u ON u.id = n.created_by LEFT JOIN ideas i ON i.id = n.idea_id`;
-const mapEdgeOut = (e) => ({ id: e.id, a: e.a, b: e.b, weight: e.weight, label: e.label });
-function mapRunState() { const r = metaGet('run'); return r && r.running && Date.now() - r.at < 6 * 60_000 ? r : null; }
-function needAi(viaAi) { if (!viaAi) fail(403, 'The idea map is kept up to date by your AI. Press “Update with AI”, or ask your agent (for example “update the idea map”).'); }
-const mapProduct = () => metaGet('product');
-function setMapProduct(b, user, ai) {
-  const p = { name: str(b.name, 60, 'product name', { required: true }), about: str(b.about, 300, 'product description') || '', by: user.name, ai: !!ai, at: now() };
-  metaSet('product', p); return p;
-}
-const mapAreas = () => q('SELECT area AS name, COUNT(*) AS count FROM map_nodes GROUP BY area ORDER BY MAX(weight) DESC, COUNT(*) DESC, MIN(id)').all();
-
-route('GET', '/api/map', () => ({
-  product: mapProduct(),
-  nodes: mapNodesOut(q(`${MAP_NODE_SELECT} ORDER BY n.id`).all()),
-  edges: q('SELECT * FROM map_edges ORDER BY id').all().map(mapEdgeOut),
-  unscanned: unscannedCount(), last: metaGet('last'), run: mapRunState(),
-}));
-route('GET', '/api/map/unused', ({ query }) => {
-  const t = resolveTopic(query.get('topic'), { optional: true });
-  const limit = Math.min(150, Math.max(1, Number(query.get('limit')) || 60));
-  const rows = q(`SELECT m.*, u.name AS user_name, u.color AS user_color, t.name AS topic_name ${UNUSED_SQL}${t ? ' AND m.topic_id = ?' : ''} ORDER BY m.id LIMIT ?`).all(...(t ? [t.id] : []), limit);
-  return { messages: hydrateMessages(rows), remaining: unscannedCount(t && t.id) - rows.length };
-});
-// A person pressing "Update with AI" only flags that an update is under way; the content is written by the AI.
-route('POST', '/api/map/status', ({ user, body }) => {
-  const run = { running: !!body.running, by: user.name, at: now() };
-  metaSet('run', run); broadcast('map.status', { run: run.running ? run : null });
-  return { ok: true, prompt: MAP_PROMPT };
-});
-// What the team is building is the one thing on the map people write themselves, because everything is sorted around it.
-route('PUT', '/api/map/product', ({ user, body, viaAi }) => {
-  const product = setMapProduct(body, user, viaAi);
-  broadcast('map.changed', { nodes: [], removed_nodes: [] });
-  return { product };
-});
-route('POST', '/api/map/update', ({ user, body, viaAi, req }) => {
-  needAi(viaAi);
-  const ts = now();
-  const nodesIn = (Array.isArray(body.nodes) ? body.nodes : []).slice(0, 60);
-  const edgesIn = (Array.isArray(body.edges) ? body.edges : []).slice(0, 200);
-  const agentHdr = String(req.headers['x-loft-agent'] || '');
-  const agent = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,23}$/.test(agentHdr) ? agentHdr : null;
-  const touchedNodes = new Set(); const touchedEdges = new Set(); const removedNodes = []; const removedEdges = [];
-  let added = 0; let updated = 0; let linked = 0;
-  const findNode = (ref) => {
-    if (ref == null || ref === '') return null;
-    return (typeof ref === 'number' || /^\d+$/.test(String(ref))) ? q('SELECT * FROM map_nodes WHERE id = ?').get(Number(ref)) : q('SELECT * FROM map_nodes WHERE title = ? COLLATE NOCASE').get(String(ref).trim());
-  };
-  const areaName = (v) => { const a = str(v, 40, 'area') || ''; const same = a && q('SELECT area FROM map_nodes WHERE area = ? COLLATE NOCASE LIMIT 1').get(a); return same ? same.area : a; };
-  const mustNode = (ref) => findNode(ref) || fail(400, `No map idea called “${ref}”. Add it in "nodes" first.`);
-  const markScanned = (ids) => { for (const id of ids) q('INSERT OR IGNORE INTO map_scanned (message_id, scanned_at) SELECT id, ? FROM messages WHERE id = ?').run(ts, id); };
-  const idList = (v) => (Array.isArray(v) ? v : []).map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 500);
-  db.exec('BEGIN');
-  try {
-    if (body.product) setMapProduct(body.product, user, true);
-    // Removing comes first, so an idea can take over the title of one it replaces.
-    for (const ref of Array.isArray(body.remove_nodes) ? body.remove_nodes.slice(0, 200) : []) {
-      const n = findNode(ref); if (!n) continue;
-      for (const e of q('SELECT id FROM map_edges WHERE a = ? OR b = ?').all(n.id, n.id)) removedEdges.push(e.id);
-      q('DELETE FROM map_nodes WHERE id = ?').run(n.id); removedNodes.push(n.id);
-    }
-    for (const n of nodesIn) {
-      const title = str(n.title, 80, 'title', { required: true });
-      const cur = (n.id != null ? findNode(n.id) : null) || findNode(title);
-      const twin = cur && q('SELECT id FROM map_nodes WHERE title = ? COLLATE NOCASE AND id <> ?').get(title, cur.id);
-      if (twin) fail(400, `“${title}” is already on the map as node ${twin.id}. Update that one and remove node ${cur.id}.`);
-      const area = n.area === undefined ? undefined : areaName(n.area);
-      const topic = n.topic !== undefined || n.topic_id !== undefined ? resolveTopic(n.topic ?? n.topic_id, { optional: true }) : undefined;
-      const src = idList(n.sources).filter((id) => q("SELECT 1 FROM messages m JOIN topics t ON t.id = m.topic_id WHERE m.id = ? AND t.kind = 'topic'").get(id));
-      const ideaId = n.idea_id && q('SELECT id FROM ideas WHERE id = ?').get(Number(n.idea_id)) ? Number(n.idea_id) : undefined;
-      if (cur) {
-        const sources = [...new Set([...JSON.parse(cur.sources || '[]'), ...src])].slice(-40);
-        q('UPDATE map_nodes SET title = ?, area = ?, summary = ?, topic_id = ?, weight = ?, sources = ?, idea_id = ?, agent = COALESCE(?, agent), updated_at = ? WHERE id = ?')
-          .run(title, area ?? cur.area, n.summary === undefined ? cur.summary : (str(n.summary, 600, 'summary') || ''), topic === undefined ? cur.topic_id : (topic ? topic.id : null),
-            clamp15(n.weight, cur.weight), JSON.stringify(sources), ideaId === undefined ? cur.idea_id : ideaId, agent, ts, cur.id);
-        touchedNodes.add(cur.id); updated++;
-      } else {
-        const id = q('INSERT INTO map_nodes (title, area, summary, topic_id, weight, sources, idea_id, agent, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          .run(title, area || '', str(n.summary, 600, 'summary') || '', topic ? topic.id : null, clamp15(n.weight, 3), JSON.stringify(src.slice(-40)), ideaId ?? null, agent, user.id, ts, ts).lastInsertRowid;
-        touchedNodes.add(Number(id)); added++;
-      }
-      markScanned(src);
-    }
-    for (const e of edgesIn) {
-      const x = mustNode(e.from ?? e.a); const y = mustNode(e.to ?? e.b);
-      if (x.id === y.id) fail(400, 'An idea cannot link to itself.');
-      const [a, b] = x.id < y.id ? [x.id, y.id] : [y.id, x.id];
-      const cur = q('SELECT * FROM map_edges WHERE a = ? AND b = ?').get(a, b);
-      const label = e.label === undefined ? undefined : (str(e.label, 80, 'label') || '');
-      if (cur) {
-        q('UPDATE map_edges SET weight = ?, label = ?, updated_at = ? WHERE id = ?').run(clamp15(e.weight, cur.weight), label === undefined ? cur.label : label, ts, cur.id);
-        touchedEdges.add(cur.id);
-      } else {
-        touchedEdges.add(Number(q('INSERT INTO map_edges (a, b, weight, label, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(a, b, clamp15(e.weight, 3), label || '', ts, ts).lastInsertRowid)); linked++;
-      }
-    }
-    for (const e of Array.isArray(body.remove_edges) ? body.remove_edges.slice(0, 100) : []) {
-      const x = mustNode(e.from ?? e.a); const y = mustNode(e.to ?? e.b);
-      const cur = q('SELECT id FROM map_edges WHERE a = ? AND b = ?').get(Math.min(x.id, y.id), Math.max(x.id, y.id));
-      if (cur) { q('DELETE FROM map_edges WHERE id = ?').run(cur.id); removedEdges.push(cur.id); touchedEdges.delete(cur.id); }
-    }
-    markScanned(idList(body.scanned));
-    db.exec('COMMIT');
-  } catch (e) { db.exec('ROLLBACK'); throw e; }
-  const prev = metaGet('last');
-  const same = prev && prev.by === user.name && ts - prev.at < 4 * 60_000;
-  const last = { at: ts, by: user.name, agent, added: (same ? prev.added : 0) + added, updated: (same ? prev.updated : 0) + updated, linked: (same ? prev.linked : 0) + linked };
-  metaSet('last', last);
-  const nodes = touchedNodes.size ? mapNodesOut(q(`${MAP_NODE_SELECT} WHERE n.id IN (${[...touchedNodes].map(() => '?').join(',')})`).all(...touchedNodes)) : [];
-  const edges = touchedEdges.size ? q(`SELECT * FROM map_edges WHERE id IN (${[...touchedEdges].map(() => '?').join(',')})`).all(...touchedEdges).map(mapEdgeOut) : [];
-  const unscanned = unscannedCount();
-  broadcast('map.changed', { nodes, edges, removed_nodes: removedNodes, removed_edges: removedEdges, unscanned, last });
-  return { added, updated, linked, removed: removedNodes.length, unscanned, areas: mapAreas(), product: mapProduct(), nodes: nodes.map((n) => ({ id: n.id, title: n.title })) };
-});
 
 // Ideas
 route('GET', '/api/ideas', ({ query }) => {

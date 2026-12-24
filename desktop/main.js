@@ -121,7 +121,7 @@ ipcMain.handle('agent-ask', async (e, req) => {
   if (!fromApp(e)) throw new Error('Not allowed');
   if (!claude.AGENTS[req.agent] || !(readConfig().agents || {})[req.agent]) return { ok: false, error: 'Turn that assistant on in Connect AI first.' };
   const str = (v, n) => String(v || '').slice(0, n);
-  return claude.ask({ agent: req.agent, server: serverOrigin(), token: str(req.token, 200), text: str(req.text, 8000), topic: str(req.topic, 60), messageId: Number(req.messageId) || 0, parentId: Number(req.parentId) || 0, author: str(req.author, 40), task: req.task === 'map' ? 'map' : '', followup: !!req.followup });
+  return claude.ask({ agent: req.agent, server: serverOrigin(), token: str(req.token, 200), text: str(req.text, 8000), topic: str(req.topic, 60), messageId: Number(req.messageId) || 0, parentId: Number(req.parentId) || 0, author: str(req.author, 40), followup: !!req.followup });
 });
 // Native notifications from the main process: this is what makes macOS and Windows register Loft and ask for permission.
 const live = new Set();
