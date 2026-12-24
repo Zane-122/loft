@@ -1240,7 +1240,7 @@ function themeGrid() {
     const body = half ? `<div class="sw">${sw(T.themes.light)}<div style="width:1px;background:rgba(128,128,128,.4)"></div>${sw(T.themes.dark)}</div>` : `<div class="sw">${sw(T.themes[id])}</div>`;
     return `<button type="button" class="theme-card ${id === cur ? 'on' : ''}" data-action="theme-pick" data-theme="${id}">${body}<span class="n">${esc(T.labels[id])}</span></button>`;
   };
-  return `<div class="theme-grid">${T.order.map(card).join('')}</div>`;
+  return T.groups.map(([kind, ids]) => `${kind ? `<div class="theme-kind">${kind}</div>` : ''}<div class="theme-grid">${ids.map(card).join('')}</div>`).join('');
 }
 function clearAllModal() {
   const m = openModal(`<h3 style="color:#e5484d">Wipe all content</h3>

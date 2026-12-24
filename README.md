@@ -105,7 +105,7 @@ Send the invite link. Teammates either open it in a browser, or install the desk
 | **Ideas board** | New → Exploring → Doing → Done / Parked. Drag cards between columns and upvote them. |
 | **Search & jump** | ⌘K / Ctrl+K jumps to any topic, page or person, and searches messages, notes and ideas. Narrow it with `from:zane`, `in:product`, `has:image`, `has:file`, `has:link`, `has:poll` or `has:live`. |
 | **Pictures** | Images show right in the chat. Click for a full-screen viewer: arrow keys or swipe for the next one, click to zoom. |
-| **Account page** | Click your name: photo, colour, name, status, notifications, theme, connected AIs and your sign-in key. **New key** signs out your other devices and AIs if a key leaks. |
+| **Account page** | Click your name: photo, colour, name, status, notifications, theme (22 to pick from, light and dark), connected AIs and your sign-in key. **New key** signs out your other devices and AIs if a key leaks. |
 | **Status** | Set "🎧 Focusing" for an hour (under your name) and optionally pause your notifications. It ends by itself, and urgent messages still get through. |
 | **Urgent** | Tap 🚨 in the message box to mark a message urgent. It gets a red marker and badge. |
 | **Desktop** | Native notifications for @mentions and thread replies, an unread count on the dock/taskbar icon, and remembered window size. |
