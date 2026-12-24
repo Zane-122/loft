@@ -515,13 +515,26 @@ function updateBadge() {
 }
 
 const subName = (t) => t.name.split('/').pop();
+// Subtopics stay folded under their topic until you press its arrow. This device remembers which ones you opened.
+const openSubs = new Set(JSON.parse(localStorage.getItem('loft_open_subs') || '[]'));
+function toggleSubs(id, open = !openSubs.has(id)) {
+  if (open) openSubs.add(id); else openSubs.delete(id);
+  localStorage.setItem('loft_open_subs', JSON.stringify([...openSubs]));
+  const focused = document.activeElement && document.activeElement.matches('.sub-toggle');
+  renderSidebar(); if (focused) { const b = $(`.sub-toggle[data-id="${id}"]`); if (b) b.focus(); }
+}
 function renderSidebar() {
   updateBadge();
   const list = S.topics.filter((t) => !t.archived || t.id === S.route.topicId), under = (t) => t.parent_id && list.some((p) => p.id === t.parent_id);
-  $('#topic-list').innerHTML = list.map((t) => `
-    <a href="${topicHref(t)}" class="topic-link ${under(t) ? 'sub' : ''} ${t.id === S.route.topicId ? 'active' : ''} ${t.unread ? 'unread' : ''} ${t.archived ? 'archived' : ''}">
-      <span class="hash">#</span><span class="tname">${esc(under(t) ? subName(t) : t.name)}</span>${t.parent_id || t.archived ? '' : `<button type="button" class="icon-btn sub-add" data-action="new-topic" data-parent="${t.id}" title="New subtopic in #${esc(t.name)}" aria-label="New subtopic">＋</button>`}${t.unread && t.id !== S.route.topicId ? `<span class="badge">${t.unread}</span>` : ''}
-    </a>`).join('');
+  $('#topic-list').innerHTML = list.filter((t) => !under(t) || openSubs.has(t.parent_id)).map((t) => {
+    const subs = list.filter((x) => x.parent_id === t.id), open = openSubs.has(t.id), here = (x) => x.id === S.route.topicId;
+    // a folded topic answers for what is inside it: lit up when you are in one, and its number counts their new messages too
+    const inside = open ? [] : subs, news = [t, ...inside].reduce((n, x) => n + (here(x) ? 0 : x.unread || 0), 0);
+    const mark = subs.length ? `<button type="button" class="hash sub-toggle ${open ? 'open' : ''}" data-action="toggle-subs" data-id="${t.id}" aria-expanded="${open}" title="${open ? 'Hide' : 'Show'} subtopics" aria-label="${open ? 'Hide' : 'Show'} subtopics of #${esc(t.name)}"><span>#</span><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 2 8.2 6l-4 4"/></svg></button>` : '<span class="hash">#</span>';
+    return `
+    <a href="${topicHref(t)}" class="topic-link ${under(t) ? 'sub' : ''} ${here(t) || inside.some(here) ? 'active' : ''} ${news ? 'unread' : ''} ${t.archived ? 'archived' : ''}">
+      ${mark}<span class="tname">${esc(under(t) ? subName(t) : t.name)}</span>${t.parent_id || t.archived ? '' : `<button type="button" class="icon-btn sub-add" data-action="new-topic" data-parent="${t.id}" title="New subtopic in #${esc(t.name)}" aria-label="New subtopic">＋</button>`}${news ? `<span class="badge">${news}</span>` : ''}
+    </a>`; }).join('');
   renderLaterLink();
   for (const a of $$('.side-link')) a.classList.toggle('active', !S.route.topicId && a.dataset.nav === S.route.tab);
 }
@@ -1266,7 +1279,7 @@ function topicModal(t = null, parentId = t && t.parent_id) {
       if (t) body.archived = m.archived.checked;
       const { topic } = t ? await api('PATCH', `/api/topics/${t.id}`, body) : await api('POST', '/api/topics', body);
       setTopics(await api('GET', '/api/topics'));
-      closeModal();
+      closeModal(); if (topic.parent_id && (!t || t.parent_id !== topic.parent_id)) toggleSubs(topic.parent_id, true); // show where it went
       if (!t || topic.name !== t.name) location.hash = topicHref(topic, t ? S.route.tab : 'chat');
       renderSidebar(); renderHeader();
     } catch (err) { fail(err); }
@@ -1435,6 +1448,7 @@ document.addEventListener('click', async (e) => {
     switch (a) {
       case 'open-search': return searchModal();
       case 'new-topic': e.preventDefault(); return topicModal(null, Number(el.dataset.parent) || null);
+      case 'toggle-subs': e.preventDefault(); return toggleSubs(id);
       case 'edit-topic': return topicModal(currentTopic());
       case 'connect-ai': return connectAiModal();
       case 'agent-toggle': { const id = el.dataset.agent; const r = await DESKTOP.agentEnable(id, el.checked); S.agents[id].enabled = r.enabled; $('#agents-local').outerHTML = agentsLocalHtml(); renderTeam(); asksChanged(S.asks); return toast(r.enabled ? `✦ Your ${agentLabel(id)} will answer when you write @${id}` : `@${id} is off`); }
