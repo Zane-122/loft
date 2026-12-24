@@ -11,8 +11,8 @@ import { createMcp, organizePrompt, dmPrompt } from './mcp/core.js';
 import { markdownToPdf } from './pdf.js';
 import { createApns } from './push.js';
 import { applyOp, framePage, liveProblem, LIVE_CSP, LIVE_MAX } from './live.js';
-import { isDate, isTime, nextRun, validTz } from './schedule.js';
-import { SLOT, spread, startOf } from './stats.js';
+import { isDate, isTime, nextRun, validTz, wallToUtc } from './schedule.js';
+import { SLOT, dayOf, lastRun, plus, spread, startOf } from './stats.js';
 import { iceServers, makeCalls } from './calls.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -444,7 +444,7 @@ function parseSince(v) {
 
 // "Focusing until 3:00". It ends by itself: once the time has passed it is simply no longer there.
 const statusOf = (u) => ((u.status_text || u.status_emoji) && (!u.status_until || u.status_until > now()) ? { emoji: u.status_emoji, text: u.status_text, until: u.status_until, quiet: !!u.status_quiet } : null);
-const publicUser = (u) => u && { id: u.id, name: u.name, color: u.color, photo: u.photo ? `/photos/${u.photo}` : null, status: statusOf(u) };
+const publicUser = (u) => u && { id: u.id, name: u.name, color: u.color, photo: u.photo ? `/photos/${u.photo}` : null, status: statusOf(u), streak: streakOf(u.id) };
 
 // ---------------------------------------------------------------- serializers
 const MSG_SELECT = `SELECT m.*, u.name AS user_name, u.color AS user_color, t.name AS topic_name
@@ -749,6 +749,51 @@ function wasHere(user) {
   q('INSERT INTO visits (user_id, last_at, away_from) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET last_at = excluded.last_at, away_from = excluded.away_from').run(user.id, t, from);
   return from;
 }
+// ---- Streaks: how many days in a row. Everyone can see everyone's ----
+// Yours grows each day you have messages in front of you in Loft (the app says so once a day). The team's grows each day a person writes in a topic.
+// A day is a date on the clock of whoever did it. One row each, and user_id 0 is the team.
+db.exec('CREATE TABLE IF NOT EXISTS streaks (user_id INTEGER PRIMARY KEY, days INTEGER NOT NULL, last TEXT NOT NULL, tz TEXT NOT NULL)');
+const TEAM = 0;
+const streakRow = (id) => q('SELECT * FROM streaks WHERE user_id = ?').get(id);
+const saveStreak = (id, days, last, tz) => q('INSERT INTO streaks (user_id, days, last, tz) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET days = excluded.days, last = excluded.last, tz = excluded.tz').run(id, days, last, tz);
+// today_until: when the last day that counted is over. until: when the streak ends unless another day counts first.
+// The team's day is over once it is over for everyone, so nobody is late because of where they live.
+function streakOf(id) {
+  const r = streakRow(id); if (!r) return null;
+  const zones = id === TEAM ? q('SELECT DISTINCT tz FROM streaks').all().map((x) => x.tz) : [r.tz];
+  const midnight = (n) => Math.max(...zones.map((tz) => wallToUtc(tz, plus(r.last, n), '00:00')));
+  return { days: r.days, today_until: midnight(1), until: midnight(2) };
+}
+// The first time, it starts from the days that are already known: messages written and reactions given, never the AI's.
+function startStreak(id, tz) {
+  const by = `/ ${SLOT} AS slot FROM`, slots = id === TEAM
+    ? q(`SELECT DISTINCT m.created_at ${by} messages m JOIN topics t ON t.id = m.topic_id WHERE m.via_ai = 0 AND t.kind <> 'dm' ORDER BY slot DESC`).all()
+    : q(`SELECT created_at ${by} messages WHERE user_id = ? AND via_ai = 0 UNION SELECT created_at ${by} reactions WHERE user_id = ? AND agent IS NULL ORDER BY slot DESC`).all(id, id);
+  const run = lastRun(slots.map((x) => x.slot), tz);
+  if (run) saveStreak(id, run.days, run.last, tz);
+  return !!run;
+}
+// True when today is new.
+function countDay(id, tz) {
+  const today = dayOf(tz, now()), had = streakRow(id);
+  if (had && had.last >= today) return false;
+  if (!had) startStreak(id, tz);
+  const r = streakRow(id);
+  if (!r || r.last < today) saveStreak(id, r && plus(r.last, 1) === today ? r.days + 1 : 1, today, tz);
+  return true;
+}
+function teamWrote(user) {
+  const { tz } = streakRow(user.id) || q('SELECT tz FROM streaks ORDER BY last DESC').get() || { tz: 'UTC' };
+  if (countDay(TEAM, tz)) broadcast('streak.changed', { streak: streakOf(TEAM) });
+}
+route('POST', '/api/me/streak', ({ user, body, viaAi }) => {
+  if (viaAi) fail(403, 'Only you can keep your streak going, not an AI');
+  const tz = validTz(body.tz) ? body.tz : 'UTC';
+  if (countDay(user.id, tz)) broadcast('user.updated', { user: publicUser(user) });
+  if (!streakRow(TEAM) && startStreak(TEAM, tz)) broadcast('streak.changed', { streak: streakOf(TEAM) });
+  return { streak: streakOf(user.id) };
+});
+
 route('POST', '/api/me/here', ({ user, viaAi }) => { if (!viaAi) wasHere(user); return { ok: true }; });
 // Keys for one job of the person's own AI. They stop working after ten minutes.
 // A catch-up can only read. A scheduled task ("run") can do what the AI normally can, except set up or change schedules.
@@ -786,7 +831,7 @@ route('PUT', '/api/me/status', ({ user, body, viaAi }) => {
   broadcast('user.updated', { user: me });
   return { user: me };
 });
-route('GET', '/api/users', () => ({ users: q('SELECT * FROM users ORDER BY name').all().map(publicUser), online: onlineIds() }));
+route('GET', '/api/users', () => ({ users: q('SELECT * FROM users ORDER BY name').all().map(publicUser), online: onlineIds(), streak: streakOf(TEAM) }));
 
 // Topics
 route('GET', '/api/topics', ({ user, viaAi }) => ({ topics: topicRows(user.id), ...(viaAi ? {} : { dms: dmRows(user.id), asks: asksFor(user.id) }) }));
@@ -852,7 +897,7 @@ function checkMessage({ user, topic, parentRef, attachmentIds }) {
   }
   return { attach, parentId };
 }
-function createMessage({ user, topic, parentId, text, urgent, attach, viaAi, agent, poll, live, shared, origin }) {
+function createMessage({ user, topic, parentId, text, urgent, attach, viaAi, agent, poll, live, shared, origin, auto }) {
   const id = q('INSERT INTO messages (topic_id, parent_id, user_id, body, via_ai, agent, urgent, shared, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(topic.id, parentId, user.id, text, viaAi ? 1 : 0, agent, urgent ? 1 : 0, shared ? JSON.stringify(shared) : null, now()).lastInsertRowid;
   for (const f of attach) q('UPDATE files SET message_id = ? WHERE id = ?').run(id, f.id);
@@ -863,6 +908,7 @@ function createMessage({ user, topic, parentId, text, urgent, attach, viaAi, age
   if (parentId) broadcast('message.updated', { message: getMessage(parentId) });
   pushForMessage(message).catch((e) => console.error('[push]', e.message));
   if (topic.agent && !viaAi) askAgentIn(message, origin);
+  if (!viaAi && !auto && topic.kind !== 'dm') teamWrote(user);
   return message;
 }
 const attachmentIdsOf = (body) => Array.isArray(body.attachment_ids) ? [...new Set(body.attachment_ids.map(Number))].slice(0, 10) : [];
@@ -1139,7 +1185,7 @@ function planPost(r, text, { viaAi, agent, next }) {
   try {
     if (r.repeat === 'once') q('DELETE FROM schedules WHERE id = ?').run(r.id);
     else q('UPDATE schedules SET next_at = ?, last_at = ?, error = NULL, waiting_at = NULL, claimed_at = NULL, claim_key = NULL WHERE id = ?').run(next, now(), r.id);
-    message = createMessage({ user, topic, parentId: null, text, urgent: false, attach: [], viaAi, agent });
+    message = createMessage({ user, topic, parentId: null, text, urgent: false, attach: [], viaAi, agent, auto: r.repeat !== 'once' }); // a post that repeats by itself keeps no streak going
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   sendToUser(r.user_id, 'later.changed');

@@ -136,16 +136,20 @@ function showJoin() {
 }
 
 function renderMe() {
-  $('#me').innerHTML = `<a href="#/account" class="me-avatar" aria-label="Your account">${avatar(S.me, 'sm')}</a><span class="me-text"><a href="#/account" title="Your account">${esc(S.me.name)}</a><button type="button" class="me-status" data-action="status-open">${statusFor(S.me.id) ? esc(statusLine(statusFor(S.me.id))) : 'Set a status'}</button></span><a href="#/account" class="icon-btn me-gear" title="Account and settings" aria-label="Account and settings">⚙️</a>`;
+  $('#me').innerHTML = `<a href="#/account" class="me-avatar" aria-label="Your account">${avatar(S.me, 'sm')}</a><span class="me-text"><a href="#/account" title="Your account">${esc(S.me.name)}</a><button type="button" class="me-status" data-action="status-open">${statusFor(S.me.id) ? esc(statusLine(statusFor(S.me.id))) : 'Set a status'}</button></span>${streakButton(streakNow(S.me.streak), 'Your')}<a href="#/account" class="icon-btn me-gear" title="Account and settings" aria-label="Account and settings">⚙️</a>`;
   if (S.route.tab === 'account') renderAccountProfile();
 }
+
+function setPeople(r) {
+  S.users = r.users; S.online = new Set(r.online); S.streak = r.streak; S.me = S.users.find((u) => u.id === S.me.id) || S.me;
+  renderMe(); renderTeam(); renderTeamStreak();
+}
+const refreshPeople = () => api('GET', '/api/users').then(setPeople).catch((e) => console.error('Could not refresh people', e));
 
 async function startApp() {
   $('#app').hidden = false;
   const [topics, users] = await keepTrying(() => Promise.all([api('GET', '/api/topics'), api('GET', '/api/users')]));
-  setTopics(topics); S.users = users.users; S.online = new Set(users.online);
-  renderMe();
-  renderTeam();
+  setTopics(topics); setPeople(users);
   connectEvents();
   if (IOS_APP) IOS_APP.postMessage('enable-push'); // the iPhone app asks iOS for permission and sends back a device token
   if (!IOS_APP && !localStorage.getItem('loft_notify_asked') && ((DESKTOP && DESKTOP.notify) || (window.Notification && Notification.permission === 'default'))) {
@@ -155,8 +159,8 @@ async function startApp() {
   }
   window.addEventListener('hashchange', onRoute);
   refreshNewCount(); refreshLater();
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { syncCurrentChat(); refreshTopics(); markRead(); } });
-  onRoute();
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { syncCurrentChat(); refreshTopics(); markRead(); readToday(); } });
+  onRoute().then(readToday);
   refreshAiStatus(); refreshAgents(); rescueTalk();
 }
 
@@ -287,7 +291,7 @@ function connectEvents(reconnecting = false) {
   const es = new EventSource(`/api/events?token=${encodeURIComponent(S.token)}&session=${SESSION}`);
   S.eventSource = es;
   S.eventLastSeen = Date.now();
-  es.onopen = () => { S.eventLastSeen = Date.now(); if (opened || reconnecting) { refreshTopics(); refreshLater(); reloadView(); liveResync(); } opened = true; loftCalls.load(); };
+  es.onopen = () => { S.eventLastSeen = Date.now(); if (opened || reconnecting) { refreshTopics(); refreshPeople(); refreshLater(); reloadView(); liveResync(); } opened = true; loftCalls.load(); };
   es.onmessage = (e) => { S.eventLastSeen = Date.now(); try { handleEvent(JSON.parse(e.data)); } catch (err) { console.error(err); } };
 }
 setInterval(() => { if (S.eventSource && Date.now() - S.eventLastSeen > 70_000) connectEvents(true); }, 20_000);
@@ -320,6 +324,7 @@ function handleEvent(ev) {
       for (const m of [...(S.messages || []), ...(S.thread ? [S.thread.root, ...(S.thread.replies || [])] : [])]) if (m.user && m.user.id === ev.user.id) m.user = { ...m.user, ...ev.user };
       if (S.messages) renderMessages(); break;
     }
+    case 'streak.changed': S.streak = ev.streak; renderTeamStreak(); break;
     case 'call.changed': case 'call.signal': case 'call.moved': loftCalls.event(ev); break;
     case 'topic.changed': refreshTopics(); break;
     case 'asks.changed': asksChanged(ev.asks); break;
@@ -1450,6 +1455,7 @@ document.addEventListener('click', async (e) => {
     switch (a) {
       case 'open-search': return searchModal();
       case 'new-topic': e.preventDefault(); return topicModal(null, Number(el.dataset.parent) || null);
+      case 'streaks': return streaksModal();
       case 'toggle-subs': e.preventDefault(); return toggleSubs(id);
       case 'edit-topic': return topicModal(currentTopic());
       case 'connect-ai': return connectAiModal();

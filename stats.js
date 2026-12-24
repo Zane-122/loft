@@ -1,16 +1,27 @@
-// The numbers behind the "Your stats" page. The database says how many there were in each quarter of an hour;
+// The numbers behind the "Your stats" page, and the days behind the streaks. The database says how many there were in each quarter of an hour;
 // this turns that into days, weeks or months and hours of the day, on the reader's own clock.
 import { wall, wallToUtc } from './schedule.js';
 
 export const SLOT = 15 * 60_000; // every timezone is a whole number of these away from UTC
 const DAY = 86_400_000;
 const iso = (ms) => new Date(ms).toISOString().slice(0, 10);
-const plus = (date, days) => iso(Date.parse(date) + days * DAY);
+export const plus = (date, days) => iso(Date.parse(date) + days * DAY);
 const gap = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / DAY);
-const dayOf = (tz, ms) => { const p = wall(tz, ms); return iso(Date.UTC(p.year, p.month - 1, p.day)); };
+export const dayOf = (tz, ms) => { const p = wall(tz, ms); return iso(Date.UTC(p.year, p.month - 1, p.day)); };
 
 // "Last 7 days" is today and the six days before it, from midnight.
 export const startOf = (tz, days, at) => wallToUtc(tz, plus(dayOf(tz, at), 1 - days), '00:00');
+
+// The newest unbroken run of days. slots: quarters of an hour with something in them, newest first.
+export function lastRun(slots, tz) {
+  let last = null, first = null, days = 0;
+  for (const s of slots) {
+    const d = dayOf(tz, s * SLOT); if (d === first) continue;
+    if (first && d !== plus(first, -1)) break;
+    last = last || d; first = d; days++;
+  }
+  return last && { days, last };
+}
 
 const UNITS = {
   day: { of: (d) => d, next: (d) => plus(d, 1) },
