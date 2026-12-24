@@ -8,7 +8,7 @@ function zone(tz) {
   if (!zones.has(tz)) zones.set(tz, new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }));
   return zones.get(tz);
 }
-const wall = (tz, ms) => Object.fromEntries(zone(tz).formatToParts(new Date(ms)).map((p) => [p.type, Number(p.value)]));
+export const wall = (tz, ms) => Object.fromEntries(zone(tz).formatToParts(new Date(ms)).map((p) => [p.type, Number(p.value)]));
 const offset = (tz, ms) => { const p = wall(tz, ms); return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1000) * 1000; };
 const iso = (y, m, d) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10); // m counts from 0; overflow rolls on
 export const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;

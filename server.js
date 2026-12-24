@@ -12,6 +12,7 @@ import { markdownToPdf } from './pdf.js';
 import { createApns } from './push.js';
 import { applyOp, framePage, liveProblem, LIVE_CSP, LIVE_MAX } from './live.js';
 import { isDate, isTime, nextRun, validTz } from './schedule.js';
+import { SLOT, spread, startOf } from './stats.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4321);
@@ -64,6 +65,7 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_topic ON messages(topic_id, parent_id, id);
 CREATE INDEX IF NOT EXISTS idx_messages_parent ON messages(parent_id, id);
 CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_user ON messages(user_id, created_at);
 CREATE TABLE IF NOT EXISTS reactions (
   message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -674,6 +676,43 @@ route('GET', '/api/me/account', ({ user }) => ({
   user: publicUser(user), colors: COLORS, joined_at: user.created_at, owner: user.id === q('SELECT MIN(id) AS id FROM users').get().id,
   iphones: q('SELECT COUNT(*) c FROM push_tokens WHERE user_id = ?').get(user.id).c,
 }));
+// "Your stats": what you did here, for you alone (direct messages count too, and only yours). days: 7, 30, or 0 for all of it.
+route('GET', '/api/me/stats', ({ user, query }) => {
+  const at = now(), me = user.id, tz = validTz(query.get('tz')) ? query.get('tz') : 'UTC';
+  const days = Math.min(366, Math.max(0, Math.round(Number(query.get('days'))) || 0)), since = days ? startOf(tz, days, at) : 0;
+  const count = (sql, ...args) => q(`SELECT COUNT(*) c ${sql}`).get(...args).c;
+  const seen = seenSql(), from = `FROM messages m JOIN topics t ON t.id = m.topic_id WHERE m.user_id = ? AND m.created_at >= ? AND ${seen}`, typed = `${from} AND m.via_ai = 0`;
+  const got = `FROM reactions r JOIN messages m ON m.id = r.message_id JOIN topics t ON t.id = m.topic_id WHERE m.user_id = ? AND m.via_ai = 0 AND r.user_id <> ? AND r.created_at >= ? AND ${seen}`;
+  const places = q(`SELECT t.id, t.name, t.kind, COUNT(*) AS count ${typed} GROUP BY t.id ORDER BY count DESC, MAX(m.id) DESC`).all(me, since);
+  const best = q(`SELECT m.id, COUNT(*) AS count ${got} GROUP BY m.id ORDER BY count DESC, m.id DESC LIMIT 1`).get(me, me, since);
+  return {
+    days, joined_at: user.created_at,
+    counts: {
+      messages: places.reduce((n, p) => n + p.count, 0), ai: count(`${from} AND m.via_ai = 1`, me, since), reactions: count(got, me, me, since),
+      ideas: count('FROM ideas WHERE created_by = ? AND created_at >= ?', me, since), notes: count('FROM notes WHERE created_by = ? AND created_at >= ?', me, since),
+      files: count(`FROM files f JOIN messages m ON m.id = f.message_id JOIN topics t ON t.id = m.topic_id WHERE f.created_by = ? AND m.created_at >= ? AND ${seen}`, me, since),
+    },
+    ...spread(q(`SELECT m.created_at / ${SLOT} AS slot, COUNT(*) AS c ${typed} GROUP BY slot ORDER BY slot`).all(me, since), { tz, days, at }),
+    topics: places.filter((p) => p.kind === 'topic').map(({ id, name, count }) => ({ id, name, count })), dms: places.reduce((n, p) => n + (p.kind === 'topic' ? 0 : p.count), 0),
+    people: talkedWith(user, since, seen),
+    emojis: q(`SELECT r.emoji, COUNT(*) AS count ${got} GROUP BY r.emoji ORDER BY count DESC, MIN(r.created_at)`).all(me, me, since),
+    best: best ? { message: getMessage(best.id), count: best.count } : null,
+  };
+});
+// Messages between you and each teammate, both ways: direct ones, replies in each other's threads, and @mentions. What an AI wrote doesn't count.
+function talkedWith(user, since, seen) {
+  const others = q('SELECT * FROM users WHERE id <> ?').all(user.id).map((u) => ({ id: u.id, name: u.name, re: mentionRe(u, ''), count: 0 })), byId = new Map(others.map((u) => [u.id, u])), myRe = mentionRe(user, '');
+  const rows = q(`SELECT m.user_id, m.topic_id, t.kind, CASE WHEN root.via_ai = 0 THEN root.user_id END AS root, CASE WHEN instr(m.body, '@') THEN m.body END AS body
+    FROM messages m JOIN topics t ON t.id = m.topic_id LEFT JOIN messages root ON root.id = m.parent_id
+    WHERE m.via_ai = 0 AND m.created_at >= ? AND t.agent IS NULL AND ${seen} AND (m.user_id = ? OR root.user_id = ? OR t.kind = 'dm' OR instr(m.body, '@'))`).all(since, user.id, user.id);
+  for (const m of rows) {
+    const dm = m.kind === 'dm';
+    if (m.user_id !== user.id) { if (byId.has(m.user_id) && (dm || m.root === user.id || (m.body && myRe.test(m.body)))) byId.get(m.user_id).count++; continue; }
+    const dmWith = dm && membersOf(m.topic_id).find((id) => id !== user.id);
+    for (const u of others) if (dm ? u.id === dmWith : u.id === m.root || (m.body && u.re.test(m.body))) u.count++;
+  }
+  return others.filter((u) => u.count).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).map(({ id, name, count }) => ({ id, name, count }));
+}
 // Profile picture: the app sends a small square; the type is read from the bytes, not from what the sender claims.
 const pictureType = (b) => (b.length > 12 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff ? 'image/jpeg'
   : b.length > 12 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ? 'image/png'
@@ -1393,9 +1432,9 @@ route('POST', '/api/push/test', async ({ user, viaAi }) => {
 
 // ---- "New": threads and mentions you have missed ----
 const NEW_WINDOW = 30 * 86_400_000;
-function mentionRe(user) {
+function mentionRe(user, all = '|everyone|channel|here') {
   const n = user.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(^|[^\\w])@(${n}|everyone|channel|here)(?![\\w])`, 'i');
+  return new RegExp(`(^|[^\\w])@(${n}${all})(?![\\w])`, 'i');
 }
 // One item per thread (or top-level message) with something you have not seen:
 // replies in threads you are part of, and any message that mentions you.
