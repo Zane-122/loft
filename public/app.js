@@ -193,6 +193,9 @@ const claudeTypingHtml = () => {
   const id = agentBusy.get(`${S.thread.root.topic_id}:${S.thread.root.id}`); if (!id) return '';
   return `<div class="msg claude-typing"><div class="avatar" style="background:var(--ai)">✦</div><div class="msg-main"><div class="msg-head"><span class="name">${esc(S.me.name)}'s ${esc(agentLabel(id))}</span><span class="ai-badge">✦ AI</span></div><div class="typing-bubble"><i></i><i></i><i></i></div></div></div>`;
 };
+// A tagged message gets one reply, however many pages and computers you have Loft open on: the first to take it. A desktop app that can
+// answer takes it right away. The others give it a moment first, so they only get it when nothing can answer (or that computer is asleep).
+const takeMessage = async (m) => (await api('POST', `/api/messages/${m.id}/take`, {})).taken;
 // Someone pinged an agent that can't answer: leave a short, fixed explanation in the thread.
 function agentUnavailableText(id) {
   const who = `${S.me.name}'s ${agentLabel(id)}`, a = S.agents && S.agents[id];
@@ -203,6 +206,8 @@ function agentUnavailableText(id) {
 }
 async function agentUnavailable(m, id) {
   if (agentHandled.has(m.id)) return; agentHandled.add(m.id);
+  await new Promise((r) => setTimeout(r, 4000));
+  if (!await takeMessage(m).catch(() => false)) return;
   try { await api('POST', `/api/topics/${m.topic_id}/messages`, { body: agentUnavailableText(id), parent_id: m.parent_id || m.id }, aiHeaders(m, id)); } catch (e) { toast(`✦ ${agentUnavailableText(id)}`); }
 }
 // Threads where an agent said it will keep listening, so the next message needs no @tag. "topic:root:agent" -> last activity
@@ -237,6 +242,7 @@ function showChange(m) {
 }
 async function askAgent(m, id, followup = false) {
   if (agentHandled.has(m.id)) return; agentHandled.add(m.id);
+  if (!await takeMessage(m).catch(() => true)) return;
   const root = m.parent_id || m.id; const busyKey = `${m.topic_id}:${root}`;
   agentBusy.set(busyKey, id); renderTyping();
   if (!m.parent_id && S.route.topicId === m.topic_id) await openThread(m.id).catch(() => {}); else renderThreadMessages(true);

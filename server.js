@@ -306,7 +306,8 @@ CREATE TABLE IF NOT EXISTS agent_asks (
   tries INTEGER NOT NULL DEFAULT 0,
   error TEXT,
   created_at INTEGER NOT NULL
-);`);
+);
+CREATE TABLE IF NOT EXISTS agent_takes (message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE);`);
 
 const now = () => Date.now();
 const q = (sql) => db.prepare(sql);
@@ -1323,6 +1324,13 @@ route('POST', '/api/topics/:topic/key', ({ params, user, viaAi }) => {
   const t = resolveTopic(params.topic, { dm: true });
   if (!membersOf(t.id)) fail(400, 'Only a direct message needs this');
   return { key: tempKey(user, { dm: t.id }) };
+});
+// "@claude" anywhere else: every open page of yours sees it, and the first one to take the message is the only one that replies.
+route('POST', '/api/messages/:id/take', ({ params, user, viaAi }) => {
+  notAi(viaAi);
+  const m = getMessage(params.id);
+  if (m.user.id !== user.id) fail(403, 'Only your own messages can start your AI');
+  return { taken: q('INSERT OR IGNORE INTO agent_takes (message_id) VALUES (?)').run(m.id).changes === 1 };
 });
 function runAsks() {
   for (const { user_id: id } of q("SELECT DISTINCT user_id FROM agent_asks WHERE state = 'working' AND claimed_at < ?").all(now() - CLAIM_MS)) { // the app was closed halfway: offer it once more
