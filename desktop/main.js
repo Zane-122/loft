@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const { setupUpdates, checkNow } = require('./updater');
 const claude = require('./claude-runner');
 const voice = require('./voice');
+const calls = require('./calls');
 
 const CONFIG = () => path.join(app.getPath('userData'), 'config.json');
 const readConfig = () => { try { return JSON.parse(fs.readFileSync(CONFIG(), 'utf8')); } catch { return {}; } };
@@ -187,14 +188,16 @@ function buildMenu() {
 }
 
 app.whenReady().then(() => {
-  // Only grant what Loft needs, and only to the Loft server: notifications, clipboard writes, and the microphone (never the camera)
-  // while someone is talking into a note.
+  // Only grant what Loft needs, and only to the Loft server: notifications, clipboard writes, the microphone (never the camera) in a call
+  // or while someone is talking into a note, and in a call the screen they choose to share.
   session.defaultSession.setPermissionRequestHandler((wc, permission, cb, details) => {
-    if (permission === 'media') return cb(!!details.isMainFrame && isAppUrl(details.requestingUrl || wc.getURL()) && (details.mediaTypes || []).join() === 'audio' && voice.listening(wc));
+    if (permission === 'media') return cb(!!details.isMainFrame && isAppUrl(details.requestingUrl || wc.getURL()) && (details.mediaTypes || []).join() === 'audio' && (voice.listening(wc) || calls.on(wc)));
+    if (permission === 'display-capture') return cb(!!details.isMainFrame && isAppUrl(details.requestingUrl || wc.getURL()) && calls.on(wc));
     cb(['notifications', 'clipboard-sanitized-write'].includes(permission) && isAppUrl(details.requestingUrl || wc.getURL()));
   });
   if (process.platform === 'win32') app.setAppUserModelId('app.loft.desktop');
   voice.setup(isAppUrl);
+  calls.setup(isAppUrl, session.defaultSession);
   createTray();
   buildMenu();
   createWindow();

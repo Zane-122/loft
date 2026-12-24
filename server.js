@@ -13,6 +13,7 @@ import { createApns } from './push.js';
 import { applyOp, framePage, liveProblem, LIVE_CSP, LIVE_MAX } from './live.js';
 import { isDate, isTime, nextRun, validTz } from './schedule.js';
 import { SLOT, spread, startOf } from './stats.js';
+import { iceServers, makeCalls } from './calls.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4321);
@@ -1430,6 +1431,49 @@ route('POST', '/api/push/test', async ({ user, viaAi }) => {
   return { ok: true, sent };
 });
 
+// ---- calls (see calls.js) ----
+const calls = makeCalls({
+  fail,
+  changed: (topicId, call) => broadcast('call.changed', { topic_id: topicId, call }),
+  moved: (p) => sendToUser(p.user_id, 'call.moved', { peer: p.peer }),
+  // Nobody picked up: the caller's message says so, which also makes the chat unread for the other person.
+  missed: (c) => {
+    const user = q('SELECT * FROM users WHERE id = ?').get(c.started_by), topic = q('SELECT * FROM topics WHERE id = ?').get(c.topic_id);
+    if (user && topic) createMessage({ user, topic, parentId: null, text: '📞 Missed call', attach: [], viaAi: false, agent: null });
+  },
+  isOpen: (p) => [...clients].some((x) => x.userId === p.user_id && x.session === p.session),
+});
+setInterval(() => calls.sweep(), 5000).unref();
+async function pushRing(user, topic, calleeId) {
+  if (!apns.configured || statusOf(q('SELECT * FROM users WHERE id = ?').get(calleeId))?.quiet) return;
+  const last = q('SELECT MAX(id) id FROM messages WHERE topic_id = ?').get(topic.id).id; // opens the chat; the app then shows who is calling
+  await pushTo(calleeId, { aps: { alert: { title: user.name, body: '📞 Is calling you in Loft' }, sound: 'default', 'thread-id': `topic-${topic.id}` }, url: last ? `#/m/${last}` : '#/' });
+}
+route('GET', '/api/calls', ({ viaAi }) => { notAi(viaAi); return { calls: calls.list(canSee) }; });
+route('POST', '/api/calls/join', async ({ user, body, viaAi, origin }) => {
+  notAi(viaAi);
+  const topic = resolveTopic(body.topic, { dm: true });
+  if (topic.agent) fail(400, 'You can’t call an AI');
+  if (topic.archived) fail(400, 'This topic is archived');
+  const net = await iceServers({ id: process.env.LOFT_TURN_KEY_ID, token: process.env.LOFT_TURN_KEY_TOKEN });
+  const callee = topic.kind === 'dm' ? membersOf(topic.id).find((id) => id !== user.id) : null;
+  const { call, rings } = calls.join({ topicId: topic.id, userId: user.id, peer: body.peer, session: origin, muted: body.muted === true, callee, back: body.back === true });
+  if (rings) pushRing(user, topic, rings).catch((e) => console.error('[push]', e.message));
+  return { call, ...net };
+});
+route('POST', '/api/calls/leave', ({ user, body, viaAi }) => { notAi(viaAi); calls.leave(body.peer, user.id); return { ok: true }; });
+route('POST', '/api/calls/decline', ({ user, body, viaAi }) => { notAi(viaAi); calls.decline(resolveTopic(body.topic, { dm: true }).id, user.id); return { ok: true }; });
+route('POST', '/api/calls/hello', ({ user, body, viaAi }) => { notAi(viaAi); return { call: calls.hello({ peer: body.peer, userId: user.id, muted: body.muted === true, sharing: body.sharing === true }) }; });
+route('POST', '/api/calls/signal', ({ user, body, viaAi }) => {
+  notAi(viaAi);
+  const to = calls.partner(body.peer, user.id, body.to);
+  if (!Array.isArray(body.data)) fail(400, 'data must be a list');
+  const line = `data: ${JSON.stringify({ type: 'call.signal', to: to.peer, from: body.peer, data: body.data })}\n\n`;
+  const there = [...clients].filter((c) => c.userId === to.user_id && c.session === to.session); // only that one window
+  for (const c of there) c.res.write(line);
+  return { heard: there.length > 0 }; // if not, its live connection is just coming back: the sender tries again
+}, { maxBody: 300_000 });
+
 // ---- "New": threads and mentions you have missed ----
 const NEW_WINDOW = 30 * 86_400_000;
 function mentionRe(user, all = '|everyone|channel|here') {
@@ -2121,7 +2165,7 @@ const server = http.createServer(async (req, res) => {
       if (!user) return send(res, 401, { error: 'Not signed in' });
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
       res.write(': connected\n\n');
-      const client = { res, userId: user.id };
+      const client = { res, userId: user.id, session: url.searchParams.get('session') };
       clients.add(client);
       broadcast('presence', { online: onlineIds() });
       req.on('close', () => { clients.delete(client); broadcast('presence', { online: onlineIds() }); });

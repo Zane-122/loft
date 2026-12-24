@@ -18,7 +18,7 @@ function dmAgents() {
 }
 function renderTeam() {
   const row = (href, d, mark, name, extra = '') => { const on = d && d.id === S.route.topicId, n = d && !on ? d.unread : 0;
-    return `<a href="${href}" class="topic-link dm-link ${on ? 'active' : ''} ${n ? 'unread' : ''}">${mark}<span class="tname">${esc(name)}</span>${extra}${n ? `<span class="badge">${n}</span>` : ''}</a>`; };
+    return `<a href="${href}" class="topic-link dm-link ${on ? 'active' : ''} ${n ? 'unread' : ''}">${mark}<span class="tname">${esc(name)}</span>${extra}${d ? loftCalls.mark(d.id) : ''}${n ? `<span class="badge">${n}</span>` : ''}</a>`; };
   const people = S.users.filter((u) => u.id !== S.me.id).sort((a, b) => (S.online.has(b.id) - S.online.has(a.id)) || a.name.localeCompare(b.name));
   $('#team-list').innerHTML = dmAgents().map((id) => row(dmHref(id), S.dms.find((d) => d.agent === id), '<span class="dm-ai">✦</span>', agentLabel(id), '<span class="team-status">Your own AI</span>')).join('')
     + people.map((u) => row(dmHref(u.id), S.dms.find((d) => d.user_id === u.id), `<span class="dot ${S.online.has(u.id) ? 'on' : ''}" title="${S.online.has(u.id) ? 'Online' : 'Offline'}"></span>`, u.name,
@@ -28,7 +28,7 @@ function renderTeam() {
 function dmHeader(d) {
   const u = dmUser(d), on = S.online.has(u.id), st = d.agent ? null : activeStatus(u) && statusLine(u.status);
   const sub = d.agent ? 'Your own AI · only you can see this' : `${on ? 'Online' : 'Offline'}${st ? ` · ${st}` : ''} · only you two can see this`;
-  return `<div class="main-title"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2 class="dm-title">${d.agent ? '<span class="dm-ai">✦</span>' : `<span class="dot ${on ? 'on' : ''}"></span>`}${esc(dmName(d))}</h2><span class="desc" style="cursor:default">${esc(sub)}</span></div>
+  return `<div class="main-title"><button class="menu-btn" data-action="menu" aria-label="Menu">☰</button><h2 class="dm-title">${d.agent ? '<span class="dm-ai">✦</span>' : `<span class="dot ${on ? 'on' : ''}"></span>`}${esc(dmName(d))}</h2><span class="desc" style="cursor:default">${esc(sub)}</span><span class="spacer"></span>${loftCalls.button(d)}</div>
     <nav class="tabs">${[['chat', 'Chat'], ['pins', 'Pinned']].map(([k, label]) => `<a class="tab ${S.route.tab === k ? 'active' : ''}" href="${topicHref(d, k)}">${label}</a>`).join('')}</nav>`;
 }
 function dmWelcome(d) {

@@ -85,6 +85,7 @@ Send the invite link. Teammates either open it in a browser, or install the desk
 |---|---|
 | **Topics** | Channels such as `#product` and `#launch`. Each one has its own **Chat · Notes · Ideas · Pinned** tabs. Unread badges, archive, rename. Point at a topic and press **＋** to put a subtopic inside it, like `#product/bugs`, with a chat, notes, ideas and calendar of its own. Subtopics are folded away: press the arrow next to a topic to show them. |
 | **Direct messages** | Click a teammate in the sidebar to write to them. Only the two of you can see it, and so can your own AI if you ask it something there with `@claude`, for that one answer. Click **Claude** to talk to your own AI in private: no `@` needed, and you can write from your phone while the desktop app on your computer answers. **Add to a topic** on any direct message puts a copy of that one message, with its files, in a topic or subtopic. |
+| **Calls** | 📞 at the top of a topic or a direct message starts a voice call. A direct message rings the other person; in a topic everyone sees that a call is going on and can join, up to 8 people. On a computer you can share your screen, and phones can watch. There is no video calling. The call stays with you while you look around in Loft. Sound and screen go straight between people's devices, encrypted, and nothing is recorded. See [Calls](#calls) for the one thing to set up. |
 | **Threads** | Reply in a side panel so the main chat stays tidy. |
 | **Messages** | Markdown with a formatting bar (⌘B, ⌘I, ⌘E, ⌘K), @mention and #topic suggestions as you type, quick reactions on hover, edit (↑ edits your last one), delete, pin, copy a link to a message. Messages appear the moment you send them (with Try again if the network drops), unsent text is kept per topic, you see who is typing, a red **New** line marks where you left off, and a button takes you back to the newest messages. |
 | **Remind me** | ⏰ in a message's menu brings it back when you can deal with it: in an hour, tomorrow morning, or any time you pick. You get a notification (and a push on iPhone), and it waits on your private **Later** page until you mark it done. |
@@ -144,9 +145,19 @@ Once an AI app connects, the **Connect AI** button turns green and reads **AI co
 | `LOFT_REQUIRE_INVITE` | `1` in Docker | Refuse to start without an invite code |
 | `LOFT_WORKSPACE_NAME` | `Loft` | Shown in the UI |
 | `LOFT_DOWNLOAD_URL` | *(none)* | Desktop download link shown in the invite dialog |
+| `LOFT_TURN_KEY_ID`, `LOFT_TURN_KEY_TOKEN` | | Cloudflare relay for calls, see [Calls](#calls) |
 | `LOFT_TRUST_PROXY` | `1` in Docker | Trust `X-Forwarded-*` headers from your host's proxy |
 | `LOFT_DATA_DIR` | `./data` (`/data` in Docker) | SQLite database location; back this up |
 | `PORT` | `4321` | |
+
+## Calls
+
+Calls work without any setup for most people. The sound and the shared screen go straight between people's devices, so they cost your server next to nothing. About one call in five can't connect directly, because of the networks people are on, and needs a relay in between. Loft uses Cloudflare's for that, which is free for the first 1,000 GB a month:
+
+1. In the [Cloudflare dashboard](https://dash.cloudflare.com/), open **Realtime → TURN** and create a TURN key.
+2. On your server, set `LOFT_TURN_KEY_ID` to the key's ID and `LOFT_TURN_KEY_TOKEN` to its API token. Both stay on the server; people's devices only get a password that works for a day.
+
+Calls need HTTPS (or `localhost`), a microphone, and, in the desktop app, a version newer than 1.4.0. In a direct call two people's devices learn each other's internet address, as in any call app that connects directly.
 
 ## Security model
 
