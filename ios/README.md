@@ -46,5 +46,4 @@ The app sends real push notifications (they arrive with the app closed) when som
 4. Tag a new version so TestFlight gets the build. Open the app, allow notifications, then tap the 🔔 and **Send a test**.
 
 ## Notes
-- `@claude` / `@chat` and the one-tap **Update with AI** button run your own Claude Code or Codex on a computer, so they
-  stay in the desktop app. On the phone, ask your AI app to "Update the Loft idea map" instead.
+- `@claude` / `@chat` run your own Claude Code or Codex on a computer, so they stay in the desktop app.
