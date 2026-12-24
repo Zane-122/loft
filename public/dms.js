@@ -22,7 +22,7 @@ function renderTeam() {
   const people = S.users.filter((u) => u.id !== S.me.id).sort((a, b) => (S.online.has(b.id) - S.online.has(a.id)) || a.name.localeCompare(b.name));
   $('#team-list').innerHTML = dmAgents().map((id) => row(dmHref(id), S.dms.find((d) => d.agent === id), '<span class="dm-ai">✦</span>', agentLabel(id), '<span class="team-status">Your own AI</span>')).join('')
     + people.map((u) => row(dmHref(u.id), S.dms.find((d) => d.user_id === u.id), `<span class="dot ${S.online.has(u.id) ? 'on' : ''}" title="${S.online.has(u.id) ? 'Online' : 'Offline'}"></span>`, u.name,
-      activeStatus(u) ? `<span class="team-status" title="${esc(statusTitle(u.status))}">${esc(statusLine(u.status))}</span>` : '')).join('');
+      flameOf(u) + (activeStatus(u) ? `<span class="team-status" title="${esc(statusTitle(u.status))}">${esc(statusLine(u.status))}</span>` : ''))).join('');
   if (dmOf(S.route.topicId)) renderHeader();
 }
 function dmHeader(d) {

@@ -1511,3 +1511,20 @@ a.st-row:hover { background: var(--bg-hover); }
 @media (max-width: 720px) {
   .st-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-bottom: 20px; } .st-row { grid-template-columns: minmax(0, 146px) minmax(0, 1fr); min-height: 42px; gap: 10px; } .st-name { font-size: 15px; }
 }
+
+/* ---------- streaks */
+#team-streak { margin-left: auto; }
+.streak { display: inline-flex; align-items: center; gap: 2px; flex: none; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--side-text); }
+button.streak { border: 0; background: none; font-family: inherit; padding: 4px 6px; border-radius: 7px; cursor: pointer; }
+button.streak:hover { background: var(--side-hover); color: var(--side-strong, #fff); }
+.ws .streak { font-size: 14px; }
+.flame { font-size: 1.05em; line-height: 1; } .flame.wait { filter: grayscale(1); opacity: .6; }
+.modal.streaks { gap: 0; }
+.streak-row { display: flex; align-items: center; gap: 11px; min-height: 46px; padding: 4px 0; } .streak-row .logo-mark { width: 22px; height: 22px; border-radius: 6px; font-size: 12px; }
+.streak-who { flex: 1; min-width: 0; display: grid; line-height: 1.35; } .streak-who > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.streak-who small { font-size: 12.5px; color: var(--muted); }
+.streak-row .streak { font-size: 16px; color: var(--text); }
+.streak-how { margin: 2px 0 12px; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.modal.streaks .streak-how:first-of-type { padding-bottom: 12px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+.modal.streaks .actions { margin-top: 4px; }
+@media (max-width: 720px) { button.streak { min-height: 44px; padding: 4px 10px; font-size: 14px; } .ws .streak { font-size: 15.5px; } .streak-who b { font-size: 15.5px; } .dm-link .streak { font-size: 13.5px; } }
