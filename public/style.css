@@ -88,7 +88,7 @@ label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; color: var(-
 .side-section { display: flex; justify-content: space-between; align-items: center; margin: 14px 8px 4px; font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--side-muted); }
 .side-section .icon-btn:hover { background: var(--side-hover); color: var(--side-strong, #fff); }
 /* A subtopic sits under its topic, folded away until you press the topic's arrow (which stands where its # was).
-   The + to make one shows when you point at the topic. */
+   The + to make one, and the pin, show when you point at the topic. */
 .topic-link.sub { padding-left: 26px; }
 .sub-toggle { position: relative; flex: none; padding: 0; border: 0; background: none; font: inherit; line-height: inherit; cursor: pointer; }
 .sub-toggle span { visibility: hidden; }
@@ -97,9 +97,11 @@ label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; color: var(-
 .sub-toggle::after { content: ''; position: absolute; inset: -10px -8px; } /* easier to hit than the arrow itself */
 .sub-toggle:hover { color: var(--side-strong, #fff) !important; }
 .sub-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; border-radius: 3px; }
-.sub-add { display: none; margin: -4px -2px -4px auto; padding: 0 5px; color: var(--side-muted); line-height: 1.4; }
-.sub-add:hover { background: var(--side-active); color: var(--side-strong, #fff); }
-@media (hover: hover) { .topic-link:hover .sub-add, .sub-add:focus-visible { display: inline-flex; } .topic-link:hover .sub-add + .badge { display: none; } }
+.topic-link .icon-btn { display: none; flex: none; margin: -4px -2px; width: 24px; height: 24px; color: var(--side-muted); }
+.topic-link .icon-btn:hover { background: var(--side-active); color: var(--side-strong, #fff); }
+@media (hover: hover) { .topic-link:hover .icon-btn { display: inline-grid; } .topic-link:hover .icon-btn ~ .badge { display: none; } }
+.topic-pin.on svg { fill: currentColor; }
+.main-title .topic-pin { align-self: center; flex: none; display: inline-grid; place-items: center; }
 .main-title .crumb { color: var(--muted); font-weight: 500; text-decoration: none; }
 .main-title a.crumb:hover { color: var(--text); text-decoration: underline; }
 .main-title span.crumb { margin: 0 3px; }
@@ -1536,6 +1538,7 @@ a.st-row:hover { background: var(--bg-hover); }
 .pick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; } .pick-grid button { border: 1px solid var(--line); background: var(--bg-soft); border-radius: 10px; padding: 7px; display: grid; gap: 6px; color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; min-width: 0; } .pick-grid button:hover, .pick-grid button:focus-visible { border-color: var(--accent); } .pick-grid img { width: 100%; height: 92px; object-fit: contain; } .pick-grid span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 1080px) { .call-bar .btn span { display: none; } .call-bar .btn.primary span { display: inline; } }
 @media (max-width: 720px) {
+  .main-title .topic-pin { min-height: 40px; min-width: 40px; padding: 0; } .main-title .topic-pin svg { width: 18px; height: 18px; }
   .call-btn { min-height: 40px; min-width: 44px; justify-content: center; align-items: center; } .call-btn .call-word { display: none; } .call-btn svg { width: 19px; height: 19px; }
   .call-bar { padding: 6px 10px; gap: 9px; } .call-place { display: grid; gap: 0; line-height: 1.25; flex: 1; } .call-people { flex-shrink: 1; overflow: hidden; } .call-buttons { gap: 7px; } .call-bar .btn { min-width: 44px; min-height: 40px; justify-content: center; } .call-bar .btn svg { width: 19px; height: 19px; }
   .call-stage { height: 34vh; } .call-ring { width: calc(100vw - 20px); } .ring-text { flex: 1; margin-right: 0; } .call-ring .btn { min-height: 44px; } .call-ring .avatar { flex: none; }

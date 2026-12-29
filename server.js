@@ -299,6 +299,12 @@ db.exec(`CREATE TABLE IF NOT EXISTS topic_members (
   PRIMARY KEY (topic_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_members_user ON topic_members(user_id);
+CREATE TABLE IF NOT EXISTS topic_pins (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  UNIQUE (user_id, topic_id)
+);
 CREATE TABLE IF NOT EXISTS agent_asks (
   message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
   topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
@@ -554,8 +560,9 @@ function topicRows(userId) {
        AND m.id > COALESCE((SELECT last_read_id FROM reads r WHERE r.user_id = ? AND r.topic_id = t.id), 0)) AS unread,
     (SELECT COUNT(*) FROM notes n WHERE n.topic_id = t.id) AS note_count,
     (SELECT COUNT(*) FROM ideas i WHERE i.topic_id = t.id AND i.status NOT IN ('done','parked')) AS open_ideas,
-    (SELECT COUNT(*) FROM cal_events e WHERE e.topic_id = t.id AND e.end_at >= ? AND e.start_at < ?) AS upcoming_events
-    FROM topics t WHERE t.kind = 'topic' ORDER BY t.archived, t.name`).all(userId, userId, now(), now() + 7 * 86_400_000)
+    (SELECT COUNT(*) FROM cal_events e WHERE e.topic_id = t.id AND e.end_at >= ? AND e.start_at < ?) AS upcoming_events,
+    (SELECT p.id FROM topic_pins p WHERE p.user_id = ? AND p.topic_id = t.id) AS pinned
+    FROM topics t WHERE t.kind = 'topic' ORDER BY t.archived, t.name`).all(userId, userId, now(), now() + 7 * 86_400_000, userId)
     .map((t) => ({ ...t, archived: !!t.archived }));
   return rows.filter((t) => !t.parent_id).flatMap((t) => [t, ...rows.filter((x) => x.parent_id === t.id)]); // subtopics right under their topic
 }
@@ -819,6 +826,16 @@ route('PATCH', '/api/topics/:topic', ({ params, body }) => {
   const topic = topicOut(t.id);
   broadcast('topic.changed', { topic });
   return { topic };
+});
+// Keeps a topic at the top of your own list, in the order you pinned them. Nobody else sees it.
+route('POST', '/api/topics/:topic/pin', ({ params, user, body, viaAi }) => {
+  notAi(viaAi);
+  const t = resolveTopic(params.topic);
+  if (typeof body.on !== 'boolean') fail(400, 'on must be true or false');
+  if (body.on) q('INSERT OR IGNORE INTO topic_pins (user_id, topic_id) VALUES (?, ?)').run(user.id, t.id);
+  else q('DELETE FROM topic_pins WHERE user_id = ? AND topic_id = ?').run(user.id, t.id);
+  sendToUser(user.id, 'pins.changed');
+  return { ok: true };
 });
 
 // Messages
