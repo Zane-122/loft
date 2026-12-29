@@ -17,11 +17,32 @@ let tray = null;
 let quitting = false;
 
 if (!app.requestSingleInstanceLock()) app.quit();
-app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+app.on('second-instance', (_e, argv) => { const url = linkIn(argv); if (url) openLink(url); else showWindow(); });
+app.on('open-url', (e, url) => { e.preventDefault(); openLink(url); }); // the Mac hands links over like this
 
 const serverOrigin = () => { try { return new URL(readConfig().server).origin; } catch { return null; } };
 const isAppUrl = (url) => url.startsWith('file:') || (serverOrigin() && (() => { try { return new URL(url).origin === serverOrigin(); } catch { return false; } })());
 const openExternal = (url) => { if (/^(https?|mailto):/i.test(url)) shell.openExternal(url); };
+
+// Links to Loft. In the app they are ordinary web links to the workspace; from anywhere else they come as loft://your-workspace/#/m/123.
+// Anyone can write such a link, so it can only go to a page of the workspace this app is connected to, and do nothing else.
+const PAGE = /^#\/(?:(?:m|notes)\/\d+|(?:t|dm)\/[\w%.~-]{1,200}(?:\/(?:notes|ideas|pins|calendar)(?:\/\d+)?)?|new|later|notes|ideas|pins|calendar|stats|account)$/;
+const linkIn = (argv) => argv.find((a) => /^loft:\/\//i.test(a));
+let firstPage = null, started = false; // a link that came in before there was a window
+function openLink(url) {
+  let u; try { u = new URL(url); } catch { return; }
+  const server = serverOrigin(); if (!server || u.protocol !== 'loft:' || !PAGE.test(u.hash)) return showWindow();
+  if (u.host !== new URL(server).host) { showWindow(); return void app.whenReady().then(() => dialog.showMessageBox({ type: 'info', message: 'That link is for another Loft workspace.', detail: `This app is connected to ${new URL(server).host}.` })); }
+  openPage(u.hash);
+}
+function openPage(hash) {
+  if (!win || win.isDestroyed()) { firstPage = hash; if (started) createWindow(); return; }
+  showWindow();
+  const wc = win.webContents, h = JSON.stringify(hash);
+  const go = () => { if (isAppUrl(wc.getURL()) && !wc.getURL().startsWith('file:')) wc.executeJavaScript(`window.loftGo ? loftGo(${h}) : void (location.hash = ${h})`).catch(() => {}); };
+  if (wc.isLoadingMainFrame()) wc.once('did-finish-load', go); else go();
+}
+const pageOf = (url) => { try { const u = new URL(url), hash = u.hash.replace(/^#\/thread\//, '#/m/'); return u.origin === serverOrigin() && u.pathname === '/' && PAGE.test(hash) ? hash : null; } catch { return null; } };
 
 function loadSetup(error) {
   win.loadFile(path.join(__dirname, 'setup.html'), { query: { error: error || '', server: readConfig().server || '' } });
@@ -33,6 +54,7 @@ function loadApp(target) {
 }
 
 function createWindow() {
+  started = true;
   const { bounds } = readConfig();
   win = new BrowserWindow({
     width: 1280, height: 820, ...(bounds || {}), minWidth: 720, minHeight: 480,
@@ -53,25 +75,26 @@ function createWindow() {
 
   // Links to other sites open in the user's browser; the window only ever shows Loft.
   // The one exception: a thread can be opened in its own window.
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (isAppUrl(url) && /#\/thread\/\d+$/.test(url)) {
+  win.webContents.setWindowOpenHandler(({ url, disposition }) => {
+    if (disposition !== 'foreground-tab' && disposition !== 'background-tab' && isAppUrl(url) && /#\/thread\/\d+$/.test(url)) {
       return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 720, minWidth: 360, minHeight: 420, title: 'Loft thread', backgroundColor: '#ffffff', autoHideMenuBar: true,
         webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true } } };
     }
-    openExternal(url); return { action: 'deny' };
+    if (pageOf(url)) openPage(pageOf(url)); else openExternal(url);
+    return { action: 'deny' };
   });
   win.webContents.on('did-create-window', (child) => {
-    child.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
+    child.webContents.setWindowOpenHandler(({ url }) => { if (pageOf(url)) openPage(pageOf(url)); else openExternal(url); return { action: 'deny' }; });
     child.webContents.on('will-navigate', (e, url) => { if (!isAppUrl(url)) { e.preventDefault(); openExternal(url); } });
   });
   win.webContents.on('will-navigate', (e, url) => { if (!isAppUrl(url)) { e.preventDefault(); openExternal(url); } });
   win.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
     if (isMainFrame && code !== -3 && !url.startsWith('file:')) loadSetup(`Couldn't reach ${new URL(url).host} (${desc}). Check your connection or the workspace address.`);
   });
-  loadApp();
+  const first = firstPage && serverOrigin(); loadApp(first ? `${first}/${firstPage}` : undefined); firstPage = null;
 }
 function showWindow() {
-  if (!win) return;
+  if (!win || win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
   win.show(); win.focus();
 }
@@ -196,6 +219,8 @@ app.whenReady().then(() => {
     cb(['notifications', 'clipboard-sanitized-write'].includes(permission) && isAppUrl(details.requestingUrl || wc.getURL()));
   });
   if (process.platform === 'win32') app.setAppUserModelId('app.loft.desktop');
+  if (app.isPackaged) app.setAsDefaultProtocolClient('loft'); // Mac and Linux learn it from the installed app; Windows needs to be told
+  const link = linkIn(process.argv); if (link) openLink(link);
   voice.setup(isAppUrl);
   calls.setup(isAppUrl, session.defaultSession);
   createTray();

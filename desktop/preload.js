@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('loftDesktop', {
   isDesktop: true,
+  opensLinks: true, // loft:// links, so a browser can hand one over
   platform: process.platform,
   setBadge: (n) => ipcRenderer.send('badge', n),
   focus: () => ipcRenderer.send('focus'),

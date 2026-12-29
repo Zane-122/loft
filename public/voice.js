@@ -340,14 +340,14 @@ async function talkEvent(ev) {
   const t = ev.talk;
   if (ev.deleted) { if (rec && rec.noteId === ev.deleted) { rec.gone = true; paint(); } return; } // the note is gone, but you're still talking: the words get a new one
   if (!t) { if (S.talks.some((x) => x.id === ev.gone)) { S.talks = S.talks.filter((x) => x.id !== ev.gone); paint(); } return; }
-  const news = t.ai_user === S.me.id && inMain() && !here(t.note_id), open = () => { if (t.state === 'done') S.noteMode = 'preview'; location.hash = `#/notes/${t.note_id}`; };
+  const news = t.ai_user === S.me.id && inMain() && !here(t.note_id), open = () => { location.hash = `#/notes/${t.note_id}`; };
   if (news && t.state === 'done' && ev.title) toast(`✦ Your note is ready: ${ev.title}`, { action: 'Open', ms: 10000, onAction: open });
   if (news && t.state === 'kept' && t.error) toast(`✦ Your note isn’t organized yet. ${t.error}`, { action: 'Open', ms: 10000, onAction: open });
   if (!here(t.note_id) || (rec && rec.id === t.id && t.state === 'talking')) return;
   const old = S.talks.find((x) => x.id === t.id);
   if (!old || ev.reload || (ev.add != null ? old.text.length !== ev.at : old.text.length !== t.length)) return refreshTalks(t.note_id);
   Object.assign(old, t, { text: old.text + (ev.add || '') });
-  if (t.state === 'done' && ev.title && !S.noteDirty) { S.noteMode = 'preview'; renderNoteEditor(); } else paint();
+  if (t.state === 'done' && ev.title && !S.noteDirty) { S.noteEditing = null; renderNoteEditor(); } else paint();
 }
 
 document.addEventListener('click', async (e) => {

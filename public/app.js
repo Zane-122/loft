@@ -11,7 +11,7 @@ const S = {
   token: localStorage.getItem('loft_token'), me: null, config: null,
   topics: [], dms: [], asks: [], users: [], online: new Set(), route: {},
   messages: [], hasMore: false, chatLoad: null, eventSource: null, eventLastSeen: 0, thread: null, editingId: null, editDraft: '',
-  notes: [], note: null, noteDirty: false, noteSaving: false, noteTimer: null, noteConflict: null, noteMode: 'edit',
+  notes: [], note: null, noteDirty: false, noteSaving: false, noteTimer: null, noteConflict: null, noteEditing: null,
   ideas: [], pins: [],
 };
 
@@ -106,7 +106,7 @@ async function boot() {
     if (found) { S.token = found.key; S.me = found.user; localStorage.setItem('loft_token', found.key); } else { S.token = null; localStorage.removeItem('loft_token'); }
     localStorage.removeItem('loft_token_next');
   }
-  if (!S.me) return showJoin();
+  if (!S.me) { showJoin(); return offerApp(); }
   await startApp();
 }
 
@@ -157,7 +157,7 @@ async function startApp() {
   refreshNewCount(); refreshLater();
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { syncCurrentChat(); refreshTopics(); markRead(); } });
   onRoute();
-  refreshAiStatus(); refreshAgents(); rescueTalk();
+  refreshAiStatus(); refreshAgents(); rescueTalk(); offerApp();
 }
 
 // ------------------------------------------------------------------ Your own AI in Loft (desktop app only)
@@ -208,11 +208,16 @@ async function agentUnavailable(m, id) {
   if (agentHandled.has(m.id)) return; agentHandled.add(m.id);
   await new Promise((r) => setTimeout(r, 4000));
   if (!await takeMessage(m).catch(() => false)) return;
-  try { await api('POST', `/api/topics/${m.topic_id}/messages`, { body: agentUnavailableText(id), parent_id: m.parent_id || m.id }, aiHeaders(m, id)); } catch (e) { toast(`✦ ${agentUnavailableText(id)}`); }
+  try { await api('POST', `/api/topics/${threadPlace.get(m.parent_id || m.id) || m.topic_id}/messages`, { body: agentUnavailableText(id), parent_id: m.parent_id || m.id }, aiHeaders(m, id)); } catch (e) { toast(`✦ ${agentUnavailableText(id)}`); }
 }
 // Threads where an agent said it will keep listening, so the next message needs no @tag. "topic:root:agent" -> last activity
 const agentListen = new Map(); const LISTEN_MS = 30 * 60_000;
 const listenKey = (m, id) => `${m.topic_id}:${m.parent_id || m.id}:${id}`;
+const threadPlace = new Map(); // thread -> the topic it was moved to, for an answer that is still on its way
+function threadMoved(m) {
+  for (const id of AGENT_IDS) for (const [k, t] of agentListen) if (k.endsWith(`:${m.id}:${id}`)) { agentListen.delete(k); agentListen.set(listenKey({ topic_id: m.topic_id, id: m.id }, id), t); }
+  threadPlace.set(m.id, m.topic_id);
+}
 const listeningAgent = (m) => { if (!m.parent_id) return null; const now = Date.now(); for (const id of AGENT_IDS) { const k = listenKey(m, id), t = agentListen.get(k); if (t && now - t < LISTEN_MS) return id; if (t) agentListen.delete(k); } return null; };
 // A listening agent first decides, quietly, whether this message is for it. The typing bubble only appears once it says yes.
 const agentTriaged = new Set();
@@ -256,7 +261,7 @@ async function askAgent(m, id, followup = false) {
   renderListening();
   if (res.silent || !res.text) { const i = agentChanges.findIndex((c) => c.at >= asked); if (i >= 0) showChange(agentChanges.splice(i, 1)[0].m); return; }
   try {
-    const { message } = await api('POST', `/api/topics/${m.topic_id}/messages`, { body: res.text, parent_id: root }, aiHeaders(m, id));
+    const { message } = await api('POST', `/api/topics/${threadPlace.get(root) || m.topic_id}/messages`, { body: res.text, parent_id: root }, aiHeaders(m, id));
     if (S.thread && S.thread.root.id === root && !S.thread.replies.some((x) => x.id === message.id)) { S.thread.replies.push(message); renderThreadMessages(true); }
   } catch (e) { fail(e); }
 }
@@ -353,6 +358,7 @@ function handleEvent(ev) {
       break;
     }
     case 'live.changed': liveChanged(ev); break;
+    case 'message.moved': messagesMoved(ev); break;
     case 'message.updated': {
       const m = ev.message; if (ev.by_ai && m.user.id === S.me.id) { agentChanges.push({ m, at: Date.now() }); agentChanges.splice(0, agentChanges.length - 10); }
       const i = S.messages.findIndex((x) => x.id === m.id);
@@ -431,6 +437,8 @@ async function onRoute() {
     try { topic = await openDm(r.dm); } catch (e) { fail(e); if (first) location.replace(topicHref(first)); return; }
   }
   if (S.noteDirty) await saveNote();
+  if (r.tab !== 'notes' || r.noteId !== S.noteEditing) S.noteEditing = null; // a note always opens as a preview
+  if (S.picking) stopPicking();
   const prev = S.route;
   S.route = { ...r, topicId: topic ? topic.id : null };
   if (topic) S.lastChatId = topic.id;
@@ -511,7 +519,7 @@ async function notifyTest() {
 }
 function updateBadge() {
   const total = [...S.topics, ...S.dms].filter((t) => !t.archived).reduce((a, t) => a + (t.unread || 0), 0);
-  document.title = `${total ? `(${total}) ` : ''}${S.config.workspace}`;
+  if (!document.body.classList.contains('thread-window')) document.title = `${total ? `(${total}) ` : ''}${S.config.workspace}`;
   if (DESKTOP) DESKTOP.setBadge(total);
 }
 
@@ -616,7 +624,7 @@ function messageHtml(m, { compact = false, ctx = 'main', showTopic = false, unre
   const status = m.pending ? (m.failed
     ? `<div class="send-failed">Couldn't send. <button class="link-btn" data-action="retry-send" data-id="${m.id}">Try again</button> · <button class="link-btn" data-action="discard-send" data-id="${m.id}">Discard</button></div>` : '') : '';
   const left = compact ? `<span class="hover-time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at).replace(/\s?[AP]M$/i, '')}</span>` : m.agent ? `<div class="avatar agent" title="${esc(authorName(m))}">✦</div>` : avatar(m.user);
-  return `${unreadMark ? '<div class="new-divider" id="new-divider"><span>New</span></div>' : ''}<div class="msg ${compact ? 'compact' : ''} ${m.pinned ? 'pinned' : ''} ${m.urgent ? 'urgent' : ''} ${m.pending ? 'pending' : ''} ${m.failed ? 'failed' : ''} ${mine ? 'mine' : ''}" id="${ctx}-msg-${m.id}" data-id="${m.id}">
+  return `${unreadMark ? '<div class="new-divider" id="new-divider"><span>New</span></div>' : ''}<div class="msg ${compact ? 'compact' : ''} ${m.pinned ? 'pinned' : ''} ${m.urgent ? 'urgent' : ''} ${m.pending ? 'pending' : ''} ${m.failed ? 'failed' : ''} ${mine ? 'mine' : ''} ${ctx === 'main' && S.picking && S.picking.has(m.id) ? 'picked' : ''}" id="${ctx}-msg-${m.id}" data-id="${m.id}">
     ${left}
     <div class="msg-main">
       ${compact ? '' : `<div class="msg-head"><span class="name">${esc(authorName(m))}</span>${m.agent ? '' : statusMark(m.user.id)}${m.agent ? '<span class="ai-badge" title="An AI assistant, not ' + esc(m.user.name) + '">✦ AI</span>' : m.via_ai ? '<span class="ai-badge" title="Posted by an AI assistant on this person\'s behalf">✦ via AI</span>' : ''}<span class="time" title="${fullTime(m.created_at)}">${timeLabel(m.created_at)}</span>${m.edited_at ? '<span class="edited" title="Edited ' + fullTime(m.edited_at) + '">(edited)</span>' : ''}${m.pinned ? '<span class="pin-badge" title="Pinned">📌 Pinned</span>' : ''}${tchip}</div>`}
@@ -692,11 +700,11 @@ async function loadChat() {
   if (!matchMedia('(hover: none)').matches) $('textarea', form).focus();
 }
 async function syncCurrentChat() {
-  const t = currentTopic();
+  const t = currentTopic(), moves = movedCount;
   if (!t || S.route.tab !== 'chat' || S.chatLoad) return;
   try {
     const r = await api('GET', `/api/topics/${t.id}/messages?limit=150`);
-    if (S.route.topicId !== t.id || S.route.tab !== 'chat' || S.chatLoad) return;
+    if (S.route.topicId !== t.id || S.route.tab !== 'chat' || S.chatLoad || moves !== movedCount) return;
     const seen = new Set(S.messages.map((m) => m.id));
     const fresh = r.messages.filter((m) => !seen.has(m.id) && !S.messages.some((x) => x.pending && !x.failed && x.user.id === m.user.id && x.body === m.body && (x.parent_id || null) === (m.parent_id || null)));
     if (!fresh.length) return;
@@ -908,6 +916,7 @@ function msgMenu(btn, id) {
     <button data-action="open-thread" data-id="${m.parent_id || m.id}">↩︎ Reply in thread</button>
     ${m.parent_id ? '' : `<button data-action="quote" data-id="${m.id}">❝ Quote in reply</button>`}
     ${dmOf(m.topic_id) ? `<button data-action="share-dm" data-id="${m.id}"># Add to a topic…</button>` : ''}
+    ${canMove(m) ? `<button data-action="move-msg" data-id="${m.id}">↪︎ Move to another topic…</button>` : ''}
     <button data-action="copy-link" data-id="${m.id}">🔗 Copy link</button>
     <button data-action="copy" data-text="${esc(messageText(m))}">⧉ Copy text</button>
     <hr>
@@ -1063,7 +1072,6 @@ async function selectNote(id) {
   try {
     const { note, talks } = await api('GET', `/api/notes/${id}`);
     S.note = note; S.noteDirty = false; S.noteConflict = null; noteOpened(talks);
-    S.noteMode = note.body ? (S.noteMode || 'edit') : 'edit';
     renderNoteEditor(); renderNotesList();
   } catch (e) { fail(e); }
 }
@@ -1071,6 +1079,7 @@ function renderNoteEditor() {
   const box = $('#note-editor'); if (!box) return;
   const n = S.note;
   if (!n) { box.innerHTML = `<div class="empty"><h3>No note selected</h3>Create a note to start writing together.</div>`; return; }
+  const editing = S.noteEditing === n.id;
   const topicOpts = `<option value="">No topic</option>` + S.topics.map((t) => `<option value="${t.id}" ${t.id === n.topic_id ? 'selected' : ''}>#${esc(t.name)}</option>`).join('');
   box.innerHTML = `
     <div class="note-toolbar">
@@ -1078,21 +1087,24 @@ function renderNoteEditor() {
       <span class="save-state" id="save-state"></span>
       <span class="spacer"></span>
       <button class="btn sm" data-action="talk-here" title="Talk, and your AI works it into this note">🎙<span> Talk</span></button>
-      <div class="seg"><button data-action="note-mode" data-mode="edit" class="${S.noteMode === 'edit' ? 'on' : ''}">Edit</button><button data-action="note-mode" data-mode="preview" class="${S.noteMode === 'preview' ? 'on' : ''}">Preview</button></div>
+      ${editing ? '<button class="btn sm primary" data-action="note-done">Done</button>' : '<button class="btn sm" data-action="note-edit">✎ Edit</button>'}
       <button class="btn ghost sm" data-action="note-copy-link" title="Copy a reference to paste in chat">🔗</button>
       <button class="btn ghost sm danger" data-action="note-delete" title="Delete note">🗑</button>
     </div>
     <div id="note-banner"></div>
     <div class="note-scroll"><div class="note-inner">
-      <input class="note-title" data-note-title placeholder="Untitled" maxlength="200">
+      ${editing ? '<input class="note-title" data-note-title placeholder="Untitled" maxlength="200">' : '<h1 class="note-title" data-note-title></h1>'}
       <div id="note-talk"></div>
-      ${S.noteMode === 'edit' ? `<textarea class="note-body" data-note-body placeholder="Start writing… Markdown works: # heading, - list, - [ ] task, **bold**"></textarea>` : `<div class="note-preview body" id="note-preview"></div>`}
+      ${editing ? `<textarea class="note-body" data-note-body placeholder="Start writing… Markdown works: # heading, - list, - [ ] task, **bold**"></textarea>` : `<div class="note-preview body" id="note-preview"></div>`}
       <div id="note-said"></div>
     </div></div>`;
-  $('[data-note-title]', box).value = n.title;
-  if (S.noteMode === 'edit') $('[data-note-body]', box).value = n.body;
-  else { $('#note-preview').innerHTML = md(n.body, { tasks: true }) || '<p class="muted">Empty note.</p>'; decorate($('#note-preview')); }
+  if (editing) { $('[data-note-title]', box).value = n.title; $('[data-note-body]', box).value = n.body; } else notePreview();
   setSaveState(); renderConflict(); talkPaint();
+}
+function notePreview() {
+  const n = S.note, pv = $('#note-preview'); if (!pv) return;
+  $('h1[data-note-title]').textContent = n.title || 'Untitled';
+  pv.innerHTML = n.body.trim() ? md(n.body, { tasks: true }) : '<p class="muted">This note is empty. Press Edit to write something.</p>'; decorate(pv);
 }
 function setSaveState(text, cls = '') {
   const el = $('#save-state'); if (!el || !S.note) return;
@@ -1147,15 +1159,14 @@ function onNoteChanged(ev) {
   // Apply the remote change in place, keeping the caret where it was.
   S.note = note;
   const body = $('[data-note-body]'); const title = $('[data-note-title]');
-  if (title && document.activeElement !== title) title.value = note.title;
+  if (body && document.activeElement !== title) title.value = note.title;
   if (body) { const { selectionStart: a, selectionEnd: b } = body; body.value = note.body; if (document.activeElement === body) body.setSelectionRange(a, b); }
-  const pv = $('#note-preview'); if (pv) { pv.innerHTML = md(note.body, { tasks: true }); decorate(pv); }
-  setSaveState();
+  notePreview(); setSaveState();
 }
 async function newNote(prefill = {}) {
   const t = currentTopic();
   const { note } = await api('POST', '/api/notes', { title: prefill.title || 'Untitled', body: prefill.body || '', topic: prefill.topic ?? (t ? t.id : undefined) });
-  S.noteMode = 'edit';
+  S.noteEditing = note.id; // it is empty, so you want to write
   if (S.route.tab === 'notes') { upsert(S.notes, { ...note, excerpt: '' }); }
   location.hash = noteHref(note);
   setTimeout(() => { const ti = $('[data-note-title]'); if (ti && ti.value === 'Untitled') ti.select(); }, 80);
@@ -1486,7 +1497,7 @@ document.addEventListener('click', async (e) => {
         return toast('Prompt copied — paste it into Claude (connect it via ✦ Connect AI)');
       }
       case 'open-thread': return openThread(id);
-      case 'open-thread-from-list': { const m = findMsg(id); return openThread(m.parent_id || m.id, m.id); }
+      case 'open-thread-from-list': { if (e.target.closest('a')) return; const m = findMsg(id); return openThread(m.parent_id || m.id, m.id); }
       case 'open-source': { e.preventDefault(); closeModal(); const { message } = await api('GET', `/api/messages/${id}`); return goMessage(message); }
       case 'close-thread': return closeThread();
       case 'thread-popup': return popOutThread();
@@ -1518,7 +1529,8 @@ document.addEventListener('click', async (e) => {
       case 'save-edit': return saveEdit(id);
       case 'delete': if (confirm('Delete this message? Its thread replies are deleted too.')) await api('DELETE', `/api/messages/${id}`); return;
       case 'note-new': return newNote();
-      case 'note-mode': S.noteMode = el.dataset.mode; if (S.noteDirty) await saveNote(); return renderNoteEditor();
+      case 'note-edit': { if (!S.note) return; S.noteEditing = S.note.id; renderNoteEditor(); return $('[data-note-body]').focus({ preventScroll: true }); }
+      case 'note-done': S.noteEditing = null; if (S.noteDirty) await saveNote(); return renderNoteEditor();
       case 'note-delete': if (S.note && confirm(`Delete “${S.note.title}”? This can't be undone.`)) { const nid = S.note.id; S.noteDirty = false; await api('DELETE', `/api/notes/${nid}`); S.note = null; S.notes = S.notes.filter((n) => n.id !== nid); location.hash = S.route.topicId ? topicHref(currentTopic(), 'notes') : '#/notes'; renderNotesList(); renderNoteEditor(); } return;
       case 'note-copy-link': await navigator.clipboard.writeText(`📝 [${S.note.title}](${location.origin}/${noteHref(S.note)})`); return toast('Link copied — paste it in chat');
       case 'conflict-theirs': S.note = S.noteConflict; S.noteConflict = null; S.noteDirty = false; return renderNoteEditor();

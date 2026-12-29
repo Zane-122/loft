@@ -59,12 +59,12 @@
       if (!el.closest(INTERACTIVE)) {
         g.press = setTimeout(() => longPress(), 430);
       }
-      if (!g.kind && !msg.closest('#thread-panel') && msg.dataset.id && !msg.classList.contains('pending') && !el.closest(INTERACTIVE)) g.kind = 'msg-swipe';
+      if (!g.kind && !msg.closest('#thread-panel') && msg.dataset.id && !msg.classList.contains('pending') && !S.picking && !el.closest(INTERACTIVE)) g.kind = 'msg-swipe';
     }
   }
 
   function longPress() {
-    if (!g || g.lock || !g.msg) return;
+    if (!g || g.lock || !g.msg || S.picking) return;
     const id = +g.msg.dataset.id; if (!id || typeof msgMenu !== 'function') return;
     g.pressed = true; g.kind = null;
     window.haptic('medium');
