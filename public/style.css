@@ -1540,3 +1540,26 @@ a.st-row:hover { background: var(--bg-hover); }
   .call-bar { padding: 6px 10px; gap: 9px; } .call-place { display: grid; gap: 0; line-height: 1.25; flex: 1; } .call-people { flex-shrink: 1; overflow: hidden; } .call-buttons { gap: 7px; } .call-bar .btn { min-width: 44px; min-height: 40px; justify-content: center; } .call-bar .btn svg { width: 19px; height: 19px; }
   .call-stage { height: 34vh; } .call-ring { width: calc(100vw - 20px); } .ring-text { flex: 1; margin-right: 0; } .call-ring .btn { min-height: 44px; } .call-ring .avatar { flex: none; }
 }
+
+/* ---------- moving messages */
+.move-line { font-size: 14px; line-height: 1.6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.picking #messages .msg { padding-left: 52px; cursor: pointer; user-select: none; -webkit-user-select: none; }
+body.picking #messages .msg::after { content: ""; position: absolute; left: 19px; top: 13px; box-sizing: border-box; width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--muted); opacity: .6; }
+body.picking #messages .msg.compact { min-height: 26px; } body.picking #messages .msg.compact::after { top: 3px; }
+body.picking #messages .msg.pending { opacity: .5; } body.picking #messages .msg.pending::after { display: none; }
+body.picking #messages .msg.picked { background: var(--accent-soft); }
+body.picking #messages .msg.picked::after { opacity: 1; border-color: var(--accent); background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E") center / 14px no-repeat; }
+body.picking #messages .msg-actions, body.picking #main-body .composer { display: none !important; }
+.pick-bar { display: flex; align-items: center; gap: 8px; margin: 0 20px 16px; padding: 10px 12px 10px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg-soft); }
+.pick-bar .spacer { flex: 1; } .pick-bar .btn:disabled { opacity: .5; cursor: default; }
+
+/* ---------- a link that can open in the desktop app */
+.app-link { position: fixed; z-index: 57; top: 14px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--text); box-shadow: var(--shadow); font-size: 13.5px; }
+.app-link span { margin-right: 6px; } .app-link .btn { flex: none; }
+
+/* ---------- a note opens as a preview, so its title is a heading there */
+h1.note-title { margin: 0; padding: 0 0 8px; font-size: 26px; font-weight: 750; line-height: 1.25; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  body.picking #messages .msg { padding-left: 44px; } body.picking #messages .msg::after { left: 12px; }
+  .pick-bar { margin: 6px 12px 8px; padding: 8px 8px 8px 16px; border-radius: 20px; } .pick-bar .btn { min-height: 42px; border-radius: 12px; }
+}

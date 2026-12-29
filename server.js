@@ -291,6 +291,8 @@ CREATE TABLE IF NOT EXISTS poll_votes (
 // everything a chat can do works there, but with kind 'dm' and a list of the people in it. "agent" = it is a chat with your own AI.
 for (const [col, type] of [['parent_id', 'INTEGER REFERENCES topics(id)'], ['kind', "TEXT NOT NULL DEFAULT 'topic'"], ['agent', 'TEXT']]) if (!hasColumn('topics', col)) db.exec(`ALTER TABLE topics ADD COLUMN ${col} ${type}`);
 if (!hasColumn('messages', 'shared')) db.exec('ALTER TABLE messages ADD COLUMN shared TEXT'); // a direct message someone added to a topic, as it was (JSON)
+if (!hasColumn('messages', 'moved')) db.exec('ALTER TABLE messages ADD COLUMN moved INTEGER NOT NULL DEFAULT 0'); // it came from another topic
+if (!hasColumn('users', 'app_links')) db.exec('ALTER TABLE users ADD COLUMN app_links INTEGER NOT NULL DEFAULT 0'); // has a desktop app that can open links to Loft
 db.exec(`CREATE TABLE IF NOT EXISTS topic_members (
   topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -651,6 +653,9 @@ route('POST', '/api/join', ({ req, body }) => {
 }, { auth: false });
 
 route('GET', '/api/me', ({ user }) => ({ user: publicUser(user) }));
+// The desktop app says it can open links, so a browser knows it can offer that.
+route('GET', '/api/me/app-links', ({ user }) => ({ on: !!user.app_links }));
+route('POST', '/api/me/app-links', ({ user }) => { q('UPDATE users SET app_links = 1 WHERE id = ?').run(user.id); return { ok: true }; });
 
 // Everyone sees a changed profile straight away.
 function profileChanged(id) {
@@ -1255,6 +1260,43 @@ route('DELETE', '/api/messages/:id', ({ params, user }) => {
   if (m.parent_id) broadcast('message.updated', { message: getMessage(m.parent_id) });
   return { ok: true };
 });
+// Moves messages from one topic to another, as they are: who wrote them, when, reactions, files, and every reply in their thread.
+// A reply that is moved by itself leaves its thread and becomes a message of its own there.
+route('POST', '/api/messages/move', ({ user, body, viaAi }) => {
+  notAi(viaAi);
+  const to = resolveTopic(body.topic), ids = [...new Set((Array.isArray(body.ids) ? body.ids : []).map(Number))];
+  if (!ids.length || ids.length > 200) fail(400, 'Pick between 1 and 200 messages to move');
+  const picked = ids.map(getMessage).filter((m) => !ids.includes(m.parent_id)); // a reply goes along with its thread
+  if (picked.some((m) => membersOf(m.topic_id))) fail(400, 'A direct message can’t be moved. Add it to a topic instead');
+  const going = picked.filter((m) => m.topic_id !== to.id);
+  if (!going.length) fail(400, `${picked.length === 1 ? 'That message is' : 'Those messages are'} already in #${to.name}`);
+  // What someone has read stays read, and what they haven't stays new.
+  const unreadThere = (id) => topicRows(id).find((t) => t.id === to.id).unread;
+  const lastRead = (table, col, id, x) => (q(`SELECT last_read_id l FROM ${table} WHERE user_id = ? AND ${col} = ?`).get(id, x) || {}).l || 0;
+  const readers = q('SELECT id FROM users').all().map(({ id }) => {
+    const seen = going.filter((m) => m.user.id === id || Math.max(m.parent_id ? 0 : lastRead('reads', 'topic_id', id, m.topic_id), lastRead('thread_reads', 'root_id', id, m.parent_id || m.id)) >= m.id);
+    return { id, seen, all: seen.length === going.length && !unreadThere(id) };
+  });
+  const later = q(`SELECT DISTINCT user_id FROM scheduled WHERE parent_id IN (${going.map((m) => m.id).join(',')})`).all();
+  db.exec('BEGIN');
+  try {
+    for (const m of going) {
+      q('UPDATE messages SET topic_id = ?, parent_id = NULL, moved = 1 WHERE id = ?').run(to.id, m.id);
+      q('UPDATE messages SET topic_id = ? WHERE parent_id = ?').run(to.id, m.id);
+      q('UPDATE scheduled SET topic_id = ? WHERE parent_id = ?').run(to.id, m.id); // a reply that is still waiting to be sent
+    }
+    for (const r of readers) {
+      for (const m of r.seen) threadSeen(r.id, m.id, m.id);
+      if (r.all) topicSeen(r.id, to.id, Math.max(...going.map((m) => m.id)));
+    }
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  const messages = going.map((m) => getMessage(m.id));
+  broadcast('message.moved', { topic_id: to.id, ids: messages.map((m) => m.id), messages });
+  for (const id of new Set(going.map((m) => m.parent_id).filter(Boolean))) broadcast('message.updated', { message: getMessage(id) });
+  for (const { user_id: id } of later) sendToUser(id, 'later.changed');
+  return { messages, topic: topicOut(to.id) };
+});
 route('POST', '/api/messages/:id/reactions', ({ req, params, user, body, viaAi }) => {
   const m = getMessage(params.id);
   const emoji = str(body.emoji, 16, 'emoji', { required: true });
@@ -1270,11 +1312,16 @@ route('POST', '/api/messages/:id/reactions', ({ req, params, user, body, viaAi }
   broadcast('message.updated', { message });
   return { message };
 });
+const topicSeen = (userId, topicId, last) => q(`INSERT INTO reads (user_id, topic_id, last_read_id) VALUES (?, ?, ?)
+  ON CONFLICT(user_id, topic_id) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`).run(userId, topicId, last);
+const threadSeen = (userId, rootId, last) => q(`INSERT INTO thread_reads (user_id, root_id, last_read_id) VALUES (?, ?, ?)
+  ON CONFLICT(user_id, root_id) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`).run(userId, rootId, last);
 route('POST', '/api/topics/:topic/read', ({ params, user, body }) => {
   const t = resolveTopic(params.topic, { dm: true });
   const last = Number(body.last_id) || q('SELECT COALESCE(MAX(id),0) m FROM messages WHERE topic_id = ?').get(t.id).m;
-  q(`INSERT INTO reads (user_id, topic_id, last_read_id) VALUES (?, ?, ?)
-     ON CONFLICT(user_id, topic_id) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`).run(user.id, t.id, last);
+  topicSeen(user.id, t.id, last);
+  // An older message that was moved here is seen now too, when it is among the ones the chat shows.
+  for (const m of q('SELECT id, moved FROM messages WHERE topic_id = ? AND parent_id IS NULL AND id <= ? ORDER BY id DESC LIMIT 150').all(t.id, last)) if (m.moved) threadSeen(user.id, m.id, m.id);
   return { ok: true };
 });
 // ---- Direct messages ----
@@ -1486,7 +1533,7 @@ function computeNew(user) {
   const cleared = (q('SELECT cleared_id c FROM new_state WHERE user_id = ?').get(user.id) || {}).c || 0;
   const re = mentionRe(user);
   const dms = dmRows(user.id).filter((d) => !d.agent), mine = new Set(dms.map((d) => d.id));
-  const rows = q(`SELECT m.id, m.topic_id, m.parent_id, m.user_id, m.body FROM messages m JOIN topics t ON t.id = m.topic_id
+  const rows = q(`SELECT m.id, m.topic_id, m.parent_id, m.user_id, m.body, m.moved FROM messages m JOIN topics t ON t.id = m.topic_id
     WHERE t.archived = 0 AND m.created_at >= ? AND (t.kind = 'topic' OR (m.parent_id IS NOT NULL AND t.id IN (${[...mine].join(',')}))) ORDER BY m.id`).all(now() - NEW_WINDOW);
   const topicRead = new Map(q('SELECT topic_id, last_read_id FROM reads WHERE user_id = ?').all(user.id).map((r) => [r.topic_id, r.last_read_id]));
   const threadRead = new Map(q('SELECT root_id, last_read_id FROM thread_reads WHERE user_id = ?').all(user.id).map((r) => [r.root_id, r.last_read_id]));
@@ -1501,7 +1548,8 @@ function computeNew(user) {
     const base = Math.max(threadRead.get(rootId) || 0, cleared);
     const unread = msgs.filter((m) => {
       if (m.user_id === user.id) return false;
-      const floor = Math.max(base, m.id === rootId ? (topicRead.get(m.topic_id) || 0) : 0);
+      // Being up to date in a topic says nothing about an older message that was moved there: only having seen that one counts.
+      const floor = Math.max(base, m.id === rootId && !m.moved ? (topicRead.get(m.topic_id) || 0) : 0);
       if (m.id <= floor) return false;
       if (myLast || isDm) return m.id > myLast; // you are in this thread: everything after your last message counts
       return re.test(m.body); // you are not: only the messages that mention you
@@ -1545,8 +1593,7 @@ route('GET', '/api/new/count', ({ user }) => { const items = computeNew(user); r
 route('POST', '/api/threads/:id/read', ({ params, user, body }) => {
   const m = getMessage(params.id); const root = m.parent_id || m.id;
   const last = Number(body.last_id) || q('SELECT COALESCE(MAX(id), 0) m FROM messages WHERE id = ? OR parent_id = ?').get(root, root).m;
-  q(`INSERT INTO thread_reads (user_id, root_id, last_read_id) VALUES (?, ?, ?)
-     ON CONFLICT(user_id, root_id) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`).run(user.id, root, last);
+  threadSeen(user.id, root, last);
   return { ok: true };
 });
 route('POST', '/api/new/read', ({ user }) => {

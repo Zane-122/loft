@@ -140,8 +140,8 @@ addEventListener('message', (e) => {
     }
     case 'data': f.wantsData = true; giveLiveData(f); break;
     case 'link': {
-      const href = String(m.href);
-      if (/^#\/(m\/\d+|t\/[^/]+|calendar|ideas|notes)$/.test(href)) { location.hash = href; break; }
+      const href = loftPage(String(m.href)) || String(m.href);
+      if (/^#\/(m\/\d+|t\/[^/]+|calendar|ideas|notes(\/\d+)?)$/.test(href)) { location.hash = href; break; }
       // Only right after a real press, and one inside this card: a press elsewhere in Loft doesn't count.
       if ((navigator.userActivation && !navigator.userActivation.isActive) || (document.activeElement !== f && Date.now() - loftPressed < 6000)) break;
       if (/^https?:\/\//i.test(href) && confirm(`Open this link?\n\n${href.slice(0, 300)}`)) window.open(href, '_blank', 'noopener');

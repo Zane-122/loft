@@ -36,6 +36,14 @@
       "build/icon.png",
       "package.json"
     ],
+    "protocols": [
+      {
+        "name": "Loft",
+        "schemes": [
+          "loft"
+        ]
+      }
+    ],
     "directories": {
       "buildResources": "build",
       "output": "dist"
