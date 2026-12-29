@@ -326,7 +326,7 @@ function handleEvent(ev) {
       if (S.messages) renderMessages(); break;
     }
     case 'call.changed': case 'call.signal': case 'call.moved': loftCalls.event(ev); break;
-    case 'topic.changed': refreshTopics(); break;
+    case 'topic.changed': case 'pins.changed': refreshTopics(); break;
     case 'asks.changed': asksChanged(ev.asks); break;
     case 'later.changed': refreshLater(); break;
     case 'schedule.due': planDue(ev); break;
@@ -532,18 +532,32 @@ function toggleSubs(id, open = !openSubs.has(id)) {
   const focused = document.activeElement && document.activeElement.matches('.sub-toggle');
   renderSidebar(); if (focused) { const b = $(`.sub-toggle[data-id="${id}"]`); if (b) b.focus(); }
 }
+// The topics you pinned stay at the top of your own list. A pinned one takes its subtopics along; a pinned subtopic stands there by itself.
+const PIN_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3h8l-1 6.5 3 3V15H6v-2.5l3-3z"/><path d="M12 15v6"/></svg>';
+const pinButton = (t, cls) => { const does = t.pinned ? 'Unpin from the top of your list' : 'Pin to the top of your list'; return t.archived && !t.pinned ? '' : `<button type="button" class="${cls} topic-pin ${t.pinned ? 'on' : ''}" data-action="pin-topic" data-id="${t.id}" title="${does}" aria-label="${does}: #${esc(t.name)}" aria-pressed="${!!t.pinned}">${PIN_ICON}</button>`; };
+async function pinTopic(id) {
+  const t = S.topics.find((x) => x.id === id), on = !t.pinned, focused = document.activeElement && document.activeElement.matches('#main-header .topic-pin');
+  t.pinned = on ? Math.max(0, ...S.topics.map((x) => x.pinned || 0)) + 1 : null; // shown right away, the server's own number follows
+  renderSidebar(); renderHeader();
+  if (focused) $('#main-header .topic-pin').focus();
+  try { await api('POST', `/api/topics/${id}/pin`, { on }); } catch (e) { refreshTopics(); throw e; }
+}
 function renderSidebar() {
   updateBadge();
-  const list = S.topics.filter((t) => !t.archived || t.id === S.route.topicId), under = (t) => t.parent_id && list.some((p) => p.id === t.parent_id);
-  $('#topic-list').innerHTML = list.filter((t) => !under(t) || openSubs.has(t.parent_id)).map((t) => {
-    const subs = list.filter((x) => x.parent_id === t.id), open = openSubs.has(t.id), here = (x) => x.id === S.route.topicId;
+  const list = S.topics.filter((t) => !t.archived || t.id === S.route.topicId), under = (t) => !t.pinned && t.parent_id && list.some((p) => p.id === t.parent_id);
+  const row = (t) => {
+    const subs = list.filter((x) => under(x) && x.parent_id === t.id), open = openSubs.has(t.id), here = (x) => x.id === S.route.topicId;
     // a folded topic answers for what is inside it: lit up when you are in one, and its number counts their new messages too
     const inside = open ? [] : subs, news = [t, ...inside].reduce((n, x) => n + (here(x) ? 0 : x.unread || 0), 0);
     const mark = subs.length ? `<button type="button" class="hash sub-toggle ${open ? 'open' : ''}" data-action="toggle-subs" data-id="${t.id}" aria-expanded="${open}" title="${open ? 'Hide' : 'Show'} subtopics" aria-label="${open ? 'Hide' : 'Show'} subtopics of #${esc(t.name)}"><span>#</span><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 2 8.2 6l-4 4"/></svg></button>` : '<span class="hash">#</span>';
     return `
     <a href="${topicHref(t)}" class="topic-link ${under(t) ? 'sub' : ''} ${here(t) || inside.some(here) ? 'active' : ''} ${news ? 'unread' : ''} ${t.archived ? 'archived' : ''}">
-      ${mark}<span class="tname">${esc(under(t) ? subName(t) : t.name)}</span>${t.parent_id || t.archived ? '' : `<button type="button" class="icon-btn sub-add" data-action="new-topic" data-parent="${t.id}" title="New subtopic in #${esc(t.name)}" aria-label="New subtopic">＋</button>`}${[t, ...inside].map((x) => loftCalls.mark(x.id)).join('')}${news ? `<span class="badge">${news}</span>` : ''}
-    </a>`; }).join('');
+      ${mark}<span class="tname">${esc(under(t) ? subName(t) : t.name)}</span>${t.parent_id || t.archived ? '' : `<button type="button" class="icon-btn sub-add" data-action="new-topic" data-parent="${t.id}" title="New subtopic in #${esc(t.name)}" aria-label="New subtopic">＋</button>`}${pinButton(t, 'icon-btn')}${[t, ...inside].map((x) => loftCalls.mark(x.id)).join('')}${news ? `<span class="badge">${news}</span>` : ''}
+    </a>${open ? subs.map(row).join('') : ''}`; };
+  const pins = list.filter((t) => t.pinned).sort((a, b) => a.pinned - b.pinned);
+  $('#pinned-head').hidden = $('#pinned-list').hidden = !pins.length;
+  $('#pinned-list').innerHTML = pins.map(row).join('');
+  $('#topic-list').innerHTML = list.filter((t) => !t.pinned && !under(t)).map(row).join('');
   renderLaterLink();
   for (const a of $$('.side-link')) a.classList.toggle('active', !S.route.topicId && a.dataset.nav === S.route.tab);
 }
@@ -582,6 +596,7 @@ function renderHeader() {
       <span class="desc" data-action="edit-topic" title="Edit topic">${t.description ? esc(t.description) : 'Add a description'}</span>
       ${t.archived ? '<span class="chip">archived</span>' : ''}
       <span class="spacer"></span>
+      ${pinButton(t, 'btn ghost sm')}
       ${loftCalls.button(t)}
       <button class="btn ghost sm" data-action="summarize-hint" title="Ask your AI about this topic">✦ Ask AI</button>
       <button class="btn ghost sm" data-action="edit-topic">Edit</button>
@@ -1462,6 +1477,7 @@ document.addEventListener('click', async (e) => {
       case 'open-search': return searchModal();
       case 'new-topic': e.preventDefault(); return topicModal(null, Number(el.dataset.parent) || null);
       case 'toggle-subs': e.preventDefault(); return toggleSubs(id);
+      case 'pin-topic': e.preventDefault(); return void await pinTopic(id);
       case 'edit-topic': return topicModal(currentTopic());
       case 'connect-ai': return connectAiModal();
       case 'agent-toggle': { const id = el.dataset.agent; const r = await DESKTOP.agentEnable(id, el.checked); S.agents[id].enabled = r.enabled; $('#agents-local').outerHTML = agentsLocalHtml(); renderTeam(); asksChanged(S.asks); return toast(r.enabled ? `✦ Your ${agentLabel(id)} will answer when you write @${id}` : `@${id} is off`); }
